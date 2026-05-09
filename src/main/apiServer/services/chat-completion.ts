@@ -232,9 +232,8 @@ export class ChatCompletionService {
       }
 
       const finalProvider = chain.find((p) => p.id === fallbackResult.finalProviderId) ?? requestedProvider
-      const finalModel = finalProvider.id === requestedProvider.id
-        ? originalModelId
-        : (finalProvider.fallbackModel ?? originalModelId)
+      const finalModel =
+        finalProvider.id === requestedProvider.id ? originalModelId : (finalProvider.fallbackModel ?? originalModelId)
 
       logger.info('Chat completion processed', {
         modelId: finalModel,
@@ -353,9 +352,8 @@ export class ChatCompletionService {
       }
 
       const finalProvider = chain.find((p) => p.id === fallbackResult.finalProviderId) ?? requestedProvider
-      const finalModel = finalProvider.id === requestedProvider.id
-        ? originalModelId
-        : (finalProvider.fallbackModel ?? originalModelId)
+      const finalModel =
+        finalProvider.id === requestedProvider.id ? originalModelId : (finalProvider.fallbackModel ?? originalModelId)
 
       const { firstChunk, iterator } = fallbackResult.value
 

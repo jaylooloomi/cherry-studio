@@ -282,9 +282,9 @@ const llmSlice = createSlice({
         fallbackModel?: string
       }>
     ) => {
-      const idx = state.providers.findIndex((p) => p.id === action.payload.id)
+      const { id, ...rest } = action.payload
+      const idx = state.providers.findIndex((p) => p.id === id)
       if (idx === -1) return
-      const { id: _id, ...rest } = action.payload
       Object.assign(state.providers[idx], rest)
     },
     reorderFallbackPriority: (state, action: PayloadAction<string[]>) => {

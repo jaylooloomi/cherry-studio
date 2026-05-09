@@ -1,13 +1,12 @@
 import { configureStore } from '@reduxjs/toolkit'
-import { fireEvent, render, screen } from '@testing-library/react'
+import llmReducer from '@renderer/store/llm'
 import type { Provider } from '@renderer/types'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { Provider as ReduxProvider } from 'react-redux'
 import { describe, expect, it, vi } from 'vitest'
 
-import llmReducer from '@renderer/store/llm'
-
 vi.mock('react-i18next', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('react-i18next')>()
+  const actual = await importOriginal<Record<string, unknown>>()
   return {
     ...actual,
     useTranslation: () => ({
@@ -102,7 +101,7 @@ describe('FallbackSettings', () => {
     // but to be robust we look for any `button` inside the wrapper or fall back to the
     // wrapper itself.
     const wrapper = screen.getByTestId('fallback-toggle-a')
-    const target = (wrapper.querySelector('button') ?? wrapper) as HTMLElement
+    const target = wrapper.querySelector('button') ?? wrapper
     fireEvent.click(target)
     const stateProviders = store.getState().llm.providers
     const a = stateProviders.find((p: Provider) => p.id === 'a')

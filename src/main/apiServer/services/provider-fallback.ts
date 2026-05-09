@@ -210,7 +210,12 @@ export const ProviderFallbackService = {
       if (sticky && sticky.providerId === provider.id && provider.apiKey?.includes(sticky.key)) {
         const stickyKey = sticky.key
         try {
-          const value = await fn({ provider, modelId: modelOnThisProvider, apiKey: stickyKey, attemptIndex: attempts.length })
+          const value = await fn({
+            provider,
+            modelId: modelOnThisProvider,
+            apiKey: stickyKey,
+            attemptIndex: attempts.length
+          })
           rotator.markSuccess(stickyKey)
           this.setSticky(originalModelId, provider.id, stickyKey)
           attempts.push({ providerId: provider.id, keyHint: keyHint(stickyKey) })

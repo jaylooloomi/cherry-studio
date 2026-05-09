@@ -123,10 +123,14 @@ describe('streaming fallback', () => {
     mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
     mocks.getFallbackChain.mockResolvedValue([a, b])
 
-    // Provider a's create() returns an iterator that throws on first next().
+    // Provider a's create() returns an iterator whose .next() rejects.
     const failingStream: AsyncIterable<any> = {
-      async *[Symbol.asyncIterator]() {
-        throw new mocks.APIError(429, 'rate limit on stream')
+      [Symbol.asyncIterator]() {
+        return {
+          next: () => Promise.reject(new mocks.APIError(429, 'rate limit on stream')),
+          return: () => Promise.resolve({ value: undefined, done: true as const }),
+          throw: (e: unknown) => Promise.reject(e)
+        } as AsyncIterator<any>
       }
     }
 

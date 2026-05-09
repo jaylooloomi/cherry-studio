@@ -8,7 +8,7 @@ import type { Provider } from '@renderer/types'
  * by recording the original index before filtering).
  */
 export const selectFallbackProviders = (state: RootState): Provider[] => {
-  const list = ((state.llm as { providers?: Provider[] }).providers ?? []) as Provider[]
+  const list: Provider[] = (state.llm as { providers?: Provider[] }).providers ?? []
   return list
     .map((p, idx) => ({ p, prio: p.fallbackPriority ?? idx }))
     .filter(({ p }) => p.enabled !== false && p.fallbackEnabled !== false)
@@ -27,7 +27,7 @@ export const selectFallbackProviders = (state: RootState): Provider[] => {
  *  - Returns an empty array when the requested provider is not found.
  */
 export const selectFallbackProvidersForProvider = (state: RootState, providerId: string): Provider[] => {
-  const list = ((state.llm as { providers?: Provider[] }).providers ?? []) as Provider[]
+  const list: Provider[] = (state.llm as { providers?: Provider[] }).providers ?? []
   const requested = list.find((p) => p.id === providerId)
   if (!requested) return []
   if (requested.fallbackEnabled === false) return [requested]
