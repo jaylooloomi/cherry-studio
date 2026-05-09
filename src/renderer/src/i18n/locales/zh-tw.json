@@ -5430,6 +5430,14 @@
       },
       "docs_check": "檢查",
       "docs_more_details": "檢視更多細節",
+      "fallback": {
+        "description": "當某個提供商出現限流或錯誤時，請求將依下方順序自動切換到其他提供商。",
+        "model_placeholder": "使用原始模型",
+        "move_down": "下移",
+        "move_up": "上移",
+        "no_providers": "沒有可用於 fallback 的提供商",
+        "title": "提供商 Fallback"
+      },
       "filter": {
         "agent": "支援 Agent",
         "all": "全部服務商"

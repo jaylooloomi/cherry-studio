@@ -5430,6 +5430,14 @@
       },
       "docs_check": "Check",
       "docs_more_details": "for more details",
+      "fallback": {
+        "description": "When a provider returns a rate-limit or error, requests are retried through the providers below in order.",
+        "model_placeholder": "Use original model",
+        "move_down": "Move down",
+        "move_up": "Move up",
+        "no_providers": "No providers available for fallback",
+        "title": "Provider Fallback"
+      },
       "filter": {
         "agent": "Agent Supported",
         "all": "All Providers"

@@ -11,8 +11,8 @@
 | 3 | ProviderFallbackService | ✅ | d8e31368d | 19 tests pass | core fallback orchestration; sticky cache TTL=10s; classifyError covers 401/403/429/5xx + message heuristics; SIMPLIFICATION: 5xx always cool down (plan's "first 5xx free" optimisation skipped to avoid extra global state — see file header) |
 | 4 | chat-completion non-streaming | ✅ | 816b376e9 | 5 new tests pass | wired processCompletion to ProviderFallbackService.execute; added getFallbackChain util; route handler now recognises OpenAI.APIError for status passthrough |
 | 5 | streaming fallback | ✅ | f87987926 | 5 new tests pass | first-chunk barrier via runStreamWithProvider; reads first iterator.next() inside fallback fn so pre-chunk errors trigger fallback; post-chunk errors propagate verbatim through composed AsyncIterable |
-| 6 | Anthropic generic endpoint | ✅ | (pending) | 4 new tests pass | added processMessageWithFallback for generic /v1/messages route; provider-pinned /:provider/v1/messages stays single-provider; SCOPE: streaming Anthropic fallback skipped (Anthropic SDK uses messages.stream() abstraction, not plain AsyncIterable — would duplicate OpenAI work) |
-| 7 | Settings UI | ⏳ | - | - | - |
+| 6 | Anthropic generic endpoint | ✅ | 1a53d1eb3 | 4 new tests pass | added processMessageWithFallback for generic /v1/messages route; provider-pinned /:provider/v1/messages stays single-provider; SCOPE: streaming Anthropic fallback skipped (Anthropic SDK uses messages.stream() abstraction, not plain AsyncIterable — would duplicate OpenAI work) |
+| 7 | Settings UI | ✅ | (pending) | 5 component tests pass | FallbackSettings panel at /settings/provider/fallback; up/down move buttons (avoided dnd-kit overhead); switch + model select; i18n keys added in en/zh-cn/zh-tw + auto-synced to all locales via i18n:sync |
 | 8 | Final verification | ⏳ | - | - | - |
 
 ## Baseline 測試狀態（pre-existing failures — 不修）

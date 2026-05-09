@@ -5430,6 +5430,14 @@
       },
       "docs_check": "Ver",
       "docs_more_details": "Obtener más detalles",
+      "fallback": {
+        "description": "[to be translated]:When a provider returns a rate-limit or error, requests are retried through the providers below in order.",
+        "model_placeholder": "[to be translated]:Use original model",
+        "move_down": "[to be translated]:Move down",
+        "move_up": "[to be translated]:Move up",
+        "no_providers": "[to be translated]:No providers available for fallback",
+        "title": "[to be translated]:Provider Fallback"
+      },
       "filter": {
         "agent": "Soporte de Agente",
         "all": "Todos los Proveedores"

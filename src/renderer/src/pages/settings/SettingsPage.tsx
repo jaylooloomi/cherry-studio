@@ -35,6 +35,7 @@ import DocProcessSettings from './DocProcessSettings'
 import GeneralSettings from './GeneralSettings'
 import MCPSettings from './MCPSettings'
 import MemorySettings from './MemorySettings'
+import FallbackSettings from './ProviderSettings/FallbackSettings'
 import { ProviderList } from './ProviderSettings'
 import QuickAssistantSettings from './QuickAssistantSettings'
 import QuickPhraseSettings from './QuickPhraseSettings'
@@ -174,6 +175,7 @@ const SettingsPage: FC = () => {
         <SettingContent>
           <Routes>
             <Route path="provider" element={<ProviderList />} />
+            <Route path="provider/fallback" element={<FallbackSettings />} />
             <Route path="model" element={<ModelSettings />} />
             <Route path="websearch/*" element={<WebSearchSettings />} />
             <Route path="api-server" element={<ApiServerSettings />} />

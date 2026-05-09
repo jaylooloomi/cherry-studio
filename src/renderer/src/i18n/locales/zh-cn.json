@@ -5430,6 +5430,14 @@
       },
       "docs_check": "查看",
       "docs_more_details": "获取更多详情",
+      "fallback": {
+        "description": "当某个提供商出现限流或错误时，请求将按下方顺序自动切换到其他提供商。",
+        "model_placeholder": "使用原始模型",
+        "move_down": "下移",
+        "move_up": "上移",
+        "no_providers": "没有可用于 fallback 的提供商",
+        "title": "提供商 Fallback"
+      },
       "filter": {
         "agent": "支持 Agent",
         "all": "全部服务商"
