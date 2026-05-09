@@ -255,6 +255,47 @@ export class ChatCompletionService {
     }
   }
 
+  /**
+   * Streaming counterpart to `runCompletionWithProvider`. Creates a stream and reads its
+   * first chunk to detect upstream errors before the response has started flowing back to
+   * the caller. The returned object exposes the first chunk separately so the caller can
+   * compose a fresh AsyncIterable that re-yields it followed by the rest of the upstream
+   * iterator.
+   */
+  private async runStreamWithProvider(
+    provider: Provider,
+    modelId: string,
+    apiKey: string,
+    request: ChatCompletionCreateParams
+  ): Promise<{
+    firstChunk: OpenAI.Chat.Completions.ChatCompletionChunk
+    iterator: AsyncIterator<OpenAI.Chat.Completions.ChatCompletionChunk>
+  }> {
+    const client = new OpenAI({
+      baseURL: provider.apiHost,
+      apiKey
+    })
+    const streamRequest: ChatCompletionCreateParamsStreaming = {
+      ...request,
+      model: modelId,
+      stream: true
+    }
+    const stream = (await client.chat.completions.create(
+      streamRequest
+    )) as AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>
+
+    const iterator = stream[Symbol.asyncIterator]()
+    const first = await iterator.next()
+    if (first.done) {
+      // Upstream returned an empty stream. Surface this as an error so the fallback service
+      // can decide whether to retry. We use a synthetic 502 to mark it as fallback-worthy.
+      const err = new Error('Upstream returned empty stream') as Error & { status: number }
+      err.status = 502
+      throw err
+    }
+    return { firstChunk: first.value, iterator }
+  }
+
   async processStreamingCompletion(request: ChatCompletionCreateParams): Promise<{
     provider: Provider
     modelId: string
@@ -266,36 +307,83 @@ export class ChatCompletionService {
         messageCount: request.messages.length
       })
 
-      const preparation = await this.prepareRequest(request, true)
-      if (preparation.status === 'validation_error') {
-        throw new ChatCompletionValidationError(preparation.errors)
+      const requestValidation = this.validateRequest(request)
+      if (!requestValidation.isValid) {
+        throw new ChatCompletionValidationError(requestValidation.errors)
       }
 
-      if (preparation.status === 'model_error') {
-        throw new ChatCompletionModelError(preparation.error)
+      const modelValidation = await validateModelId(request.model)
+      if (!modelValidation.valid) {
+        throw new ChatCompletionModelError(modelValidation.error!)
+      }
+      const requestedProvider = modelValidation.provider!
+      const originalModelId = modelValidation.modelId!
+
+      if (requestedProvider.type !== 'openai') {
+        throw new ChatCompletionModelError({
+          type: 'unsupported_provider_type',
+          message: `Provider '${requestedProvider.id}' of type '${requestedProvider.type}' is not supported for OpenAI chat completions`,
+          code: 'unsupported_provider_type'
+        })
       }
 
-      const { provider, modelId, client, providerRequest } = preparation
+      const chain = await getFallbackChain(requestedProvider.id)
 
-      logger.debug('Sending streaming request to provider', {
-        provider: provider.id,
-        model: modelId,
-        apiHost: provider.apiHost
+      logger.debug('Resolved fallback chain (streaming)', {
+        primary: requestedProvider.id,
+        chain: chain.map((p) => p.id)
       })
 
-      const streamRequest = providerRequest as ChatCompletionCreateParamsStreaming
-      const stream = (await client.chat.completions.create(
-        streamRequest
-      )) as AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>
+      const fallbackResult = await ProviderFallbackService.execute(chain, originalModelId, async (ctx) => {
+        logger.debug('Sending streaming request to provider', {
+          provider: ctx.provider.id,
+          model: ctx.modelId,
+          apiHost: ctx.provider.apiHost,
+          attempt: ctx.attemptIndex
+        })
+        return this.runStreamWithProvider(ctx.provider, ctx.modelId, ctx.apiKey, request)
+      })
+
+      if (!fallbackResult.ok) {
+        logger.warn('All providers exhausted (streaming)', {
+          attempts: fallbackResult.attempts,
+          lastError: fallbackResult.lastError.message
+        })
+        throw fallbackResult.lastError
+      }
+
+      const finalProvider = chain.find((p) => p.id === fallbackResult.finalProviderId) ?? requestedProvider
+      const finalModel = finalProvider.id === requestedProvider.id
+        ? originalModelId
+        : (finalProvider.fallbackModel ?? originalModelId)
+
+      const { firstChunk, iterator } = fallbackResult.value
+
+      // Compose a fresh AsyncIterable: first the buffered chunk, then the rest of the iterator.
+      // Errors from the iterator after this point are NOT eligible for fallback (the SSE
+      // response has already started). They will surface to the caller, which is responsible
+      // for sending an SSE error event.
+      const composedStream: AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk> = {
+        async *[Symbol.asyncIterator]() {
+          yield firstChunk
+          while (true) {
+            const next = await iterator.next()
+            if (next.done) return
+            yield next.value
+          }
+        }
+      }
 
       logger.info('Streaming chat completion started', {
-        modelId,
-        provider: provider.id
+        modelId: finalModel,
+        provider: finalProvider.id,
+        attempts: fallbackResult.attempts.length
       })
+
       return {
-        provider,
-        modelId,
-        stream
+        provider: finalProvider,
+        modelId: finalModel,
+        stream: composedStream
       }
     } catch (error: any) {
       logger.error('Error processing streaming chat completion', {
