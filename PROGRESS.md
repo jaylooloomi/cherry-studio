@@ -7,8 +7,8 @@
 |---|---|---|---|---|---|
 | 0 | Setup & Baseline | ✅ | 64d8ac8e0 | baseline noted | install used --ignore-scripts (native build VS missing) |
 | 1 | Provider type & selectors | ✅ | 1536bc45c | 6 new tests pass | added fallbackEnabled/fallbackPriority/fallbackModel; reducers updateProviderFallback & reorderFallbackPriority; selectors at store/selectors/llm.ts |
-| 2 | KeyRotator | ✅ | (pending) | 11 tests pass | KeyRotator with per-reason cooldown TTL; module-global cooldownMap for sharing across requests |
-| 3 | ProviderFallbackService | ⏳ | - | - | - |
+| 2 | KeyRotator | ✅ | 8463d5bf4 | 11 tests pass | KeyRotator with per-reason cooldown TTL; module-global cooldownMap for sharing across requests |
+| 3 | ProviderFallbackService | ✅ | (pending) | 19 tests pass | core fallback orchestration; sticky cache TTL=10s; classifyError covers 401/403/429/5xx + message heuristics; SIMPLIFICATION: 5xx always cool down (plan's "first 5xx free" optimisation skipped to avoid extra global state — see file header) |
 | 4 | chat-completion non-streaming | ⏳ | - | - | - |
 | 5 | streaming fallback | ⏳ | - | - | - |
 | 6 | Anthropic generic endpoint | ⏳ | - | - | - |
