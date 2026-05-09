@@ -13,7 +13,7 @@
 | 5 | streaming fallback | ✅ | f87987926 | 5 new tests pass | first-chunk barrier via runStreamWithProvider; reads first iterator.next() inside fallback fn so pre-chunk errors trigger fallback; post-chunk errors propagate verbatim through composed AsyncIterable |
 | 6 | Anthropic generic endpoint | ✅ | 1a53d1eb3 | 4 new tests pass | added processMessageWithFallback for generic /v1/messages route; provider-pinned /:provider/v1/messages stays single-provider; SCOPE: streaming Anthropic fallback skipped (Anthropic SDK uses messages.stream() abstraction, not plain AsyncIterable — would duplicate OpenAI work) |
 | 7 | Settings UI | ✅ | 60c339f8e | 5 component tests pass | FallbackSettings panel at /settings/provider/fallback; up/down move buttons (avoided dnd-kit overhead); switch + model select; i18n keys added in en/zh-cn/zh-tw + auto-synced to all locales via i18n:sync |
-| 8 | Final verification | ✅ | a1727553d | typecheck/test/lint/format/i18n all green | All baseline failures unchanged (pre-existing); +35 main tests, +11 renderer tests added by this work |
+| 8 | Final verification | ✅ | 0d1296b4c | typecheck/test/lint/format/i18n all green | All baseline failures unchanged (pre-existing); +35 main tests, +11 renderer tests added by this work |
 
 ## Baseline 測試狀態（pre-existing failures — 不修）
 
@@ -48,7 +48,7 @@
 
 ## Commit log（feat/provider-fallback ^main）
 ```
-a1727553d chore(fallback): overnight session complete — see PROGRESS.md
+0d1296b4c chore(fallback): overnight session complete — see PROGRESS.md
 60c339f8e feat(fallback): phase 7 — settings UI
 1a53d1eb3 feat(fallback): phase 6 — Anthropic generic endpoint fallback
 f87987926 feat(fallback): phase 5 — streaming fallback with first-chunk barrier
