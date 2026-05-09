@@ -4,7 +4,8 @@ import type { Provider } from '@types'
 
 import { loggerService } from '../../services/LoggerService'
 import type { ModelValidationError } from '../utils'
-import { validateModelId } from '../utils'
+import { getFallbackChain, validateModelId } from '../utils'
+import { ProviderFallbackService } from './provider-fallback'
 
 const logger = loggerService.withContext('ChatCompletionService')
 
@@ -148,6 +149,28 @@ export class ChatCompletionService {
     }
   }
 
+  /**
+   * Runs a single non-streaming completion against one (provider, key) pair.
+   * Pure of orchestration logic — re-thrown errors propagate to the fallback service.
+   */
+  private async runCompletionWithProvider(
+    provider: Provider,
+    modelId: string,
+    apiKey: string,
+    request: ChatCompletionCreateParams
+  ): Promise<OpenAI.Chat.Completions.ChatCompletion> {
+    const client = new OpenAI({
+      baseURL: provider.apiHost,
+      apiKey
+    })
+    const providerRequest = {
+      ...request,
+      model: modelId,
+      stream: false as const
+    }
+    return (await client.chat.completions.create(providerRequest)) as OpenAI.Chat.Completions.ChatCompletion
+  }
+
   async processCompletion(request: ChatCompletionCreateParams): Promise<{
     provider: Provider
     modelId: string
@@ -160,33 +183,68 @@ export class ChatCompletionService {
         stream: request.stream
       })
 
-      const preparation = await this.prepareRequest(request, false)
-      if (preparation.status === 'validation_error') {
-        throw new ChatCompletionValidationError(preparation.errors)
+      // Validate request shape first
+      const requestValidation = this.validateRequest(request)
+      if (!requestValidation.isValid) {
+        throw new ChatCompletionValidationError(requestValidation.errors)
       }
 
-      if (preparation.status === 'model_error') {
-        throw new ChatCompletionModelError(preparation.error)
+      // Resolve requested provider/model
+      const modelValidation = await validateModelId(request.model)
+      if (!modelValidation.valid) {
+        throw new ChatCompletionModelError(modelValidation.error!)
+      }
+      const requestedProvider = modelValidation.provider!
+      const originalModelId = modelValidation.modelId!
+
+      if (requestedProvider.type !== 'openai') {
+        throw new ChatCompletionModelError({
+          type: 'unsupported_provider_type',
+          message: `Provider '${requestedProvider.id}' of type '${requestedProvider.type}' is not supported for OpenAI chat completions`,
+          code: 'unsupported_provider_type'
+        })
       }
 
-      const { provider, modelId, client, providerRequest } = preparation
+      // Build fallback chain (filtered to compatible providers)
+      const chain = await getFallbackChain(requestedProvider.id)
 
-      logger.debug('Sending request to provider', {
-        provider: provider.id,
-        model: modelId,
-        apiHost: provider.apiHost
+      logger.debug('Resolved fallback chain', {
+        primary: requestedProvider.id,
+        chain: chain.map((p) => p.id)
       })
 
-      const response = (await client.chat.completions.create(providerRequest)) as OpenAI.Chat.Completions.ChatCompletion
+      const fallbackResult = await ProviderFallbackService.execute(chain, originalModelId, async (ctx) => {
+        logger.debug('Sending request to provider', {
+          provider: ctx.provider.id,
+          model: ctx.modelId,
+          apiHost: ctx.provider.apiHost,
+          attempt: ctx.attemptIndex
+        })
+        return this.runCompletionWithProvider(ctx.provider, ctx.modelId, ctx.apiKey, request)
+      })
+
+      if (!fallbackResult.ok) {
+        logger.warn('All providers exhausted', {
+          attempts: fallbackResult.attempts,
+          lastError: fallbackResult.lastError.message
+        })
+        throw fallbackResult.lastError
+      }
+
+      const finalProvider = chain.find((p) => p.id === fallbackResult.finalProviderId) ?? requestedProvider
+      const finalModel = finalProvider.id === requestedProvider.id
+        ? originalModelId
+        : (finalProvider.fallbackModel ?? originalModelId)
 
       logger.info('Chat completion processed', {
-        modelId,
-        provider: provider.id
+        modelId: finalModel,
+        provider: finalProvider.id,
+        attempts: fallbackResult.attempts.length
       })
       return {
-        provider,
-        modelId,
-        response
+        provider: finalProvider,
+        modelId: finalModel,
+        response: fallbackResult.value
       }
     } catch (error: any) {
       logger.error('Error processing chat completion', {

@@ -1,3 +1,4 @@
+import OpenAI from '@cherrystudio/openai'
 import type { ChatCompletionCreateParams } from '@cherrystudio/openai/resources'
 import type { Request, Response } from 'express'
 import express from 'express'
@@ -19,6 +20,22 @@ interface ErrorResponseBody {
     type: string
     code: string
   }
+}
+
+const mapStatusToType = (status?: number): string => {
+  if (status === 429) return 'rate_limit_error'
+  if (status === 403) return 'permission_error'
+  if (status === 401) return 'authentication_error'
+  if (status && status >= 500) return 'server_error'
+  return 'invalid_request_error'
+}
+
+const mapStatusToCode = (status?: number): string => {
+  if (status === 429) return 'rate_limit_exceeded'
+  if (status === 403) return 'forbidden'
+  if (status === 401) return 'invalid_api_key'
+  if (status && status >= 500) return 'upstream_error'
+  return 'upstream_error'
 }
 
 const mapChatCompletionError = (error: unknown): { status: number; body: ErrorResponseBody } => {
@@ -49,6 +66,23 @@ const mapChatCompletionError = (error: unknown): { status: number; body: ErrorRe
           message: error.error.message,
           type: 'invalid_request_error',
           code: error.error.code
+        }
+      }
+    }
+  }
+
+  // OpenAI SDK APIError → propagate the upstream HTTP status verbatim. This is the
+  // primary path after Phase 4 (the fallback service surfaces the last upstream error).
+  if (error instanceof OpenAI.APIError) {
+    const status = error.status ?? 500
+    logger.warn('Chat completion upstream APIError', { status, message: error.message })
+    return {
+      status,
+      body: {
+        error: {
+          message: error.message || 'Upstream provider error',
+          type: mapStatusToType(status),
+          code: mapStatusToCode(status)
         }
       }
     }

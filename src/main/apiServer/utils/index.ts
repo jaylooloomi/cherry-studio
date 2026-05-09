@@ -228,6 +228,38 @@ export function transformModelToOpenAI(model: Model, provider?: Provider): ApiMo
   }
 }
 
+/**
+ * Returns the ordered fallback chain for a request that targets `providerId`.
+ *
+ * Behaviour mirrors `selectFallbackProvidersForProvider` (renderer-side selector):
+ *  - The requested provider is always first.
+ *  - If the requested provider has `fallbackEnabled === false`, only that provider
+ *    is returned (user opted out of fallback for this provider).
+ *  - Otherwise, the chain continues with all OTHER providers of the *same* type
+ *    that have `enabled !== false` and `fallbackEnabled !== false`, sorted by
+ *    `fallbackPriority` ascending. Providers without an explicit priority use
+ *    their array index as a tiebreaker.
+ *
+ * Same-type filtering is required because the requesting code path (e.g. the
+ * OpenAI chat-completion handler) builds an OpenAI client per attempt — Anthropic
+ * type providers cannot transparently substitute in.
+ */
+export async function getFallbackChain(providerId: string): Promise<Provider[]> {
+  const all = await getAvailableProviders()
+  const requested = all.find((p) => p.id === providerId)
+  if (!requested) return []
+  if (requested.fallbackEnabled === false) return [requested]
+
+  const sameType = all.filter((p) => p.type === requested.type)
+  const candidates = sameType
+    .map((p, idx) => ({ p, prio: p.fallbackPriority ?? idx }))
+    .filter(({ p }) => p.enabled !== false && p.fallbackEnabled !== false)
+    .sort((a, b) => a.prio - b.prio)
+    .map(({ p }) => p)
+  const others = candidates.filter((p) => p.id !== providerId)
+  return [requested, ...others]
+}
+
 export async function getProviderById(providerId: string): Promise<Provider | undefined> {
   try {
     if (!providerId || typeof providerId !== 'string') {
