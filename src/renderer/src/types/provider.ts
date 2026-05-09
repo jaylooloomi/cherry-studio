@@ -136,6 +136,14 @@ export type Provider = {
 
   // Anthropic prompt caching settings
   anthropicCacheControl?: AnthropicCacheControlSettings
+
+  // Provider fallback (auto switch on rate limit / error)
+  /** undefined treated as enabled (true). Set to false to exclude this provider from fallback chain. */
+  fallbackEnabled?: boolean
+  /** Lower number = higher priority. undefined = use array index as priority. */
+  fallbackPriority?: number
+  /** Model id (without provider prefix) used when this provider is selected as a fallback target. */
+  fallbackModel?: string
 }
 
 export const SystemProviderIdSchema = z.enum([

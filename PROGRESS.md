@@ -5,8 +5,8 @@
 ## 階段
 | Phase | 名稱 | 狀態 | Commit | 測試結果 | 備註 |
 |---|---|---|---|---|---|
-| 0 | Setup & Baseline | ⏳ | - | baseline noted | install used --ignore-scripts (native build VS missing) |
-| 1 | Provider type & selectors | ⏳ | - | - | - |
+| 0 | Setup & Baseline | ✅ | 64d8ac8e0 | baseline noted | install used --ignore-scripts (native build VS missing) |
+| 1 | Provider type & selectors | ✅ | (pending) | 6 new tests pass | added fallbackEnabled/fallbackPriority/fallbackModel; reducers updateProviderFallback & reorderFallbackPriority; selectors at store/selectors/llm.ts |
 | 2 | KeyRotator | ⏳ | - | - | - |
 | 3 | ProviderFallbackService | ⏳ | - | - | - |
 | 4 | chat-completion non-streaming | ⏳ | - | - | - |

@@ -272,6 +272,28 @@ const llmSlice = createSlice({
           provider.models[modelIndex] = action.payload.model
         }
       }
+    },
+    updateProviderFallback: (
+      state,
+      action: PayloadAction<{
+        id: string
+        fallbackEnabled?: boolean
+        fallbackPriority?: number
+        fallbackModel?: string
+      }>
+    ) => {
+      const idx = state.providers.findIndex((p) => p.id === action.payload.id)
+      if (idx === -1) return
+      const { id: _id, ...rest } = action.payload
+      Object.assign(state.providers[idx], rest)
+    },
+    reorderFallbackPriority: (state, action: PayloadAction<string[]>) => {
+      // payload: provider id list in desired priority order (index 0 = highest priority)
+      const order = action.payload
+      state.providers.forEach((p) => {
+        const idx = order.indexOf(p.id)
+        if (idx !== -1) p.fallbackPriority = idx
+      })
     }
   }
 })
@@ -301,7 +323,9 @@ export const {
   setAwsBedrockRegion,
   setCherryInTokens,
   clearCherryInTokens,
-  updateModel
+  updateModel,
+  updateProviderFallback,
+  reorderFallbackPriority
 } = llmSlice.actions
 
 export default llmSlice.reducer
