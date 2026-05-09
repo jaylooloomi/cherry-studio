@@ -38,6 +38,9 @@ interface HandleMessageProcessingOptions {
   provider: Provider
   request: MessageCreateParams
   modelId?: string
+  /** When true, non-streaming requests walk the fallback chain. Streaming and provider-pinned
+   * routes always set this to false (single-provider behaviour). */
+  enableFallback?: boolean
 }
 
 async function handleMessageProcessing({
@@ -45,7 +48,8 @@ async function handleMessageProcessing({
   res,
   provider,
   request,
-  modelId
+  modelId,
+  enableFallback = false
 }: HandleMessageProcessingOptions): Promise<void> {
   try {
     const validation = messagesService.validateRequest(request)
@@ -61,6 +65,26 @@ async function handleMessageProcessing({
     }
 
     const extraHeaders = messagesService.prepareHeaders(req.headers)
+
+    // Streaming always uses the single-provider path. The fallback service's first-chunk
+    // barrier is non-trivial to apply here because the Anthropic streaming API is its own
+    // abstraction (`messages.stream(...)`), not a plain AsyncIterable. Implementing
+    // streaming fallback for Anthropic would duplicate the OpenAI work — we leave it out
+    // of the initial cut and document this in PROGRESS.md.
+    if (enableFallback && !request.stream) {
+      const fallbackResult = await messagesService.processMessageWithFallback({
+        requestedProvider: provider,
+        request,
+        modelId: modelId ?? request.model,
+        extraHeaders
+      })
+      if (!fallbackResult.ok) {
+        throw fallbackResult.lastError
+      }
+      res.json(fallbackResult.value)
+      return
+    }
+
     const { client, anthropicRequest } = await messagesService.processMessage({
       provider,
       request,
@@ -235,7 +259,7 @@ router.post('/', async (req: Request, res: Response) => {
     const provider = modelValidation.provider!
     const modelId = modelValidation.modelId!
 
-    return handleMessageProcessing({ req, res, provider, request, modelId })
+    return handleMessageProcessing({ req, res, provider, request, modelId, enableFallback: true })
   } catch (error: any) {
     logger.error('Message processing error', { error })
     const { statusCode, errorResponse } = messagesService.transformError(error)

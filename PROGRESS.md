@@ -10,8 +10,8 @@
 | 2 | KeyRotator | ✅ | 8463d5bf4 | 11 tests pass | KeyRotator with per-reason cooldown TTL; module-global cooldownMap for sharing across requests |
 | 3 | ProviderFallbackService | ✅ | d8e31368d | 19 tests pass | core fallback orchestration; sticky cache TTL=10s; classifyError covers 401/403/429/5xx + message heuristics; SIMPLIFICATION: 5xx always cool down (plan's "first 5xx free" optimisation skipped to avoid extra global state — see file header) |
 | 4 | chat-completion non-streaming | ✅ | 816b376e9 | 5 new tests pass | wired processCompletion to ProviderFallbackService.execute; added getFallbackChain util; route handler now recognises OpenAI.APIError for status passthrough |
-| 5 | streaming fallback | ✅ | (pending) | 5 new tests pass | first-chunk barrier via runStreamWithProvider; reads first iterator.next() inside fallback fn so pre-chunk errors trigger fallback; post-chunk errors propagate verbatim through composed AsyncIterable |
-| 6 | Anthropic generic endpoint | ⏳ | - | - | - |
+| 5 | streaming fallback | ✅ | f87987926 | 5 new tests pass | first-chunk barrier via runStreamWithProvider; reads first iterator.next() inside fallback fn so pre-chunk errors trigger fallback; post-chunk errors propagate verbatim through composed AsyncIterable |
+| 6 | Anthropic generic endpoint | ✅ | (pending) | 4 new tests pass | added processMessageWithFallback for generic /v1/messages route; provider-pinned /:provider/v1/messages stays single-provider; SCOPE: streaming Anthropic fallback skipped (Anthropic SDK uses messages.stream() abstraction, not plain AsyncIterable — would duplicate OpenAI work) |
 | 7 | Settings UI | ⏳ | - | - | - |
 | 8 | Final verification | ⏳ | - | - | - |
 

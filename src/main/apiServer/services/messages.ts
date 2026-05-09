@@ -1,10 +1,14 @@
 import type Anthropic from '@anthropic-ai/sdk'
-import type { MessageCreateParams, MessageStreamEvent } from '@anthropic-ai/sdk/resources'
+import type { Message, MessageCreateParams, MessageStreamEvent } from '@anthropic-ai/sdk/resources'
 import { loggerService } from '@logger'
 import anthropicService from '@main/services/AnthropicService'
 import { buildClaudeCodeSystemMessage, getSdkClient } from '@shared/anthropic'
 import type { Provider } from '@types'
 import type { Response } from 'express'
+
+import { getFallbackChain } from '../utils'
+import type { FallbackResult } from './provider-fallback'
+import { ProviderFallbackService } from './provider-fallback'
 
 const logger = loggerService.withContext('MessagesService')
 const EXCLUDED_FORWARD_HEADERS: ReadonlySet<string> = new Set([
@@ -287,6 +291,62 @@ export class MessagesService {
         }
       }
     }
+  }
+
+  /**
+   * Builds an Anthropic SDK client for the given provider, but with the apiKey overridden
+   * (used by the fallback path so we can rotate keys without re-using the cached client).
+   */
+  private async getClientWithKey(
+    provider: Provider,
+    apiKey: string,
+    extraHeaders?: Record<string, string | string[]>
+  ): Promise<Anthropic> {
+    if (provider.authType === 'oauth') {
+      const oauthToken = await anthropicService.getValidAccessToken()
+      return getSdkClient(provider, oauthToken, extraHeaders)
+    }
+    // For non-oauth providers, getSdkClient reads provider.apiKey internally. We pass a
+    // shallow clone with the desired key so each fallback attempt uses the right credential.
+    const cloned: Provider = { ...provider, apiKey }
+    return getSdkClient(cloned, null, extraHeaders)
+  }
+
+  /**
+   * Fallback-aware non-streaming entrypoint. Used by the generic `/v1/messages` route only
+   * — provider-specific routes (`/:provider/v1/messages`) bypass this because the user has
+   * explicitly named their provider and shouldn't be silently rerouted.
+   */
+  async processMessageWithFallback(options: {
+    requestedProvider: Provider
+    request: MessageCreateParams
+    modelId: string
+    extraHeaders?: Record<string, string | string[]>
+  }): Promise<FallbackResult<Message>> {
+    const { requestedProvider, request, modelId, extraHeaders } = options
+    const chain = await getFallbackChain(requestedProvider.id)
+
+    logger.debug('Resolved fallback chain (anthropic /v1/messages)', {
+      primary: requestedProvider.id,
+      chain: chain.map((p) => p.id)
+    })
+
+    return ProviderFallbackService.execute(chain, modelId, async (ctx) => {
+      const client = await this.getClientWithKey(ctx.provider, ctx.apiKey, extraHeaders)
+      const anthropicRequest = this.createAnthropicRequest(request, ctx.provider, ctx.modelId)
+      logger.debug('Sending anthropic message request', {
+        provider: ctx.provider.id,
+        model: ctx.modelId,
+        attempt: ctx.attemptIndex
+      })
+      // Anthropic SDK throws APIError on 4xx/5xx — perfect for fallback classification.
+      // Cast to non-streaming variant; the request shape is constrained by createAnthropicRequest.
+      const response = (await client.messages.create({
+        ...anthropicRequest,
+        stream: false
+      } as MessageCreateParams)) as Message
+      return response
+    })
   }
 
   async processMessage(options: ProcessMessageOptions): Promise<ProcessMessageResult> {
