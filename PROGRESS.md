@@ -6,8 +6,8 @@
 | Phase | 名稱 | 狀態 | Commit | 測試結果 | 備註 |
 |---|---|---|---|---|---|
 | 0 | Setup & Baseline | ✅ | 64d8ac8e0 | baseline noted | install used --ignore-scripts (native build VS missing) |
-| 1 | Provider type & selectors | ✅ | (pending) | 6 new tests pass | added fallbackEnabled/fallbackPriority/fallbackModel; reducers updateProviderFallback & reorderFallbackPriority; selectors at store/selectors/llm.ts |
-| 2 | KeyRotator | ⏳ | - | - | - |
+| 1 | Provider type & selectors | ✅ | 1536bc45c | 6 new tests pass | added fallbackEnabled/fallbackPriority/fallbackModel; reducers updateProviderFallback & reorderFallbackPriority; selectors at store/selectors/llm.ts |
+| 2 | KeyRotator | ✅ | (pending) | 11 tests pass | KeyRotator with per-reason cooldown TTL; module-global cooldownMap for sharing across requests |
 | 3 | ProviderFallbackService | ⏳ | - | - | - |
 | 4 | chat-completion non-streaming | ⏳ | - | - | - |
 | 5 | streaming fallback | ⏳ | - | - | - |

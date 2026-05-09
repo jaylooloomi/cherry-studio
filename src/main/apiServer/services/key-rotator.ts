@@ -1,0 +1,123 @@
+/**
+ * KeyRotator
+ * ----------
+ * Cycles through multiple comma-separated API keys configured on a single Provider.
+ * On failure (rate limit / forbidden / auth / server error) the offending key is
+ * placed on cool-down for a duration that depends on the failure category. Other
+ * KeyRotator instances created for the same provider share cool-down state via
+ * a process-global map, so a 429 on one request will steer subsequent requests
+ * away from the offending key until its TTL expires.
+ *
+ * The state is process-local (not persisted). It is reset by `__resetKeyRotatorState`
+ * which is intended for tests only.
+ */
+
+export enum KeyCooldownReason {
+  RateLimit = 'rate_limit', // 60s
+  Forbidden = 'forbidden', // 5min
+  AuthError = 'auth_error', // 5min
+  ServerError = 'server_error' // 30s
+}
+
+const COOLDOWN_MS: Record<KeyCooldownReason, number> = {
+  [KeyCooldownReason.RateLimit]: 60_000,
+  [KeyCooldownReason.Forbidden]: 5 * 60_000,
+  [KeyCooldownReason.AuthError]: 5 * 60_000,
+  [KeyCooldownReason.ServerError]: 30_000
+}
+
+interface CooldownState {
+  expiresAt: number
+  reason: KeyCooldownReason
+}
+
+// process-global state: providerId -> Map<key, CooldownState>
+const cooldownMap: Map<string, Map<string, CooldownState>> = new Map()
+
+export class KeyRotator {
+  private readonly keys: string[]
+  private cursor = 0
+
+  constructor(
+    private readonly providerId: string,
+    apiKey: string | undefined
+  ) {
+    if (!apiKey || apiKey.trim() === '') {
+      // No auth needed. We keep a single empty key so getCurrent returns '' (sentinel
+      // meaning "no auth header"). This is distinct from "exhausted" (`null`).
+      this.keys = ['']
+      return
+    }
+    this.keys = apiKey
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean)
+    // Skip leading cooled-down keys so getCurrent points at the first usable key.
+    while (this.cursor < this.keys.length && this.isCoolingDown(this.keys[this.cursor])) {
+      this.cursor++
+    }
+  }
+
+  getCurrent(): string | null {
+    if (this.keys.length === 0) return null
+    if (this.keys.length === 1 && this.keys[0] === '') return ''
+    // Skip past keys that are now cooling down (they may have been marked failed
+    // after construction, or may have just expired and become usable again).
+    while (this.cursor < this.keys.length && this.isCoolingDown(this.keys[this.cursor])) {
+      this.cursor++
+    }
+    if (this.cursor >= this.keys.length) return null
+    return this.keys[this.cursor]
+  }
+
+  next(): string | null {
+    if (this.keys.length === 1 && this.keys[0] === '') return null
+    this.cursor++
+    while (this.cursor < this.keys.length && this.isCoolingDown(this.keys[this.cursor])) {
+      this.cursor++
+    }
+    return this.getCurrent()
+  }
+
+  markFailed(key: string, reason: KeyCooldownReason): void {
+    if (!key) return
+    const inner = cooldownMap.get(this.providerId) ?? new Map<string, CooldownState>()
+    inner.set(key, { expiresAt: Date.now() + COOLDOWN_MS[reason], reason })
+    cooldownMap.set(this.providerId, inner)
+  }
+
+  markSuccess(key: string): void {
+    cooldownMap.get(this.providerId)?.delete(key)
+  }
+
+  isExhausted(): boolean {
+    return this.getCurrent() === null
+  }
+
+  /**
+   * Returns the list of keys this rotator was constructed with (for debugging / metrics).
+   */
+  getAllKeys(): readonly string[] {
+    return this.keys
+  }
+
+  private isCoolingDown(key: string): boolean {
+    const inner = cooldownMap.get(this.providerId)
+    if (!inner) return false
+    const state = inner.get(key)
+    if (!state) return false
+    if (state.expiresAt <= Date.now()) {
+      inner.delete(key)
+      return false
+    }
+    return true
+  }
+}
+
+/**
+ * Test helper. Clears all process-global cooldown state.
+ * Do NOT call from production code paths.
+ */
+export const __resetKeyRotatorState = (): void => {
+  cooldownMap.clear()
+}
