@@ -60,7 +60,12 @@ vi.mock('../../utils', () => ({
 import { __resetKeyRotatorState } from '../key-rotator'
 import { ProviderFallbackService } from '../provider-fallback'
 
-const makeProvider = (id: string, apiKey: string, fallbackModel?: string): Provider =>
+const makeProvider = (
+  id: string,
+  apiKey: string,
+  fallbackModel?: string,
+  modelFallbackChain?: string[]
+): Provider =>
   ({
     id,
     name: id,
@@ -69,7 +74,8 @@ const makeProvider = (id: string, apiKey: string, fallbackModel?: string): Provi
     apiHost: `https://${id}.test`,
     models: [{ id: 'claude-3-5', name: 'claude-3-5', provider: id }],
     enabled: true,
-    fallbackModel
+    fallbackModel,
+    modelFallbackChain
   }) as Provider
 
 beforeEach(() => {
@@ -148,6 +154,43 @@ describe('messagesService.processMessageWithFallback (non-streaming)', () => {
     const callB = mocks.messagesCreate.mock.calls[1][0]
     expect(callA.model).toBe('claude-3-5')
     expect(callB.model).toBe('claude-haiku-fast')
+  })
+
+  it('Layer 2 model降級 on 429 within same Anthropic provider', async () => {
+    const a = makeProvider('a', 'k1', undefined, ['claude-haiku'])
+    const b = makeProvider('b', 'kb')
+
+    mocks.getFallbackChain.mockResolvedValue([a, b])
+
+    // claude-3-5 → 429, claude-haiku → success on same provider 'a'
+    mocks.messagesCreate.mockImplementation(async (req: any) => {
+      if (req.model === 'claude-3-5') {
+        throw new mocks.APIError(429, 'rate limit')
+      }
+      return { id: 'msg_haiku', model: req.model }
+    })
+
+    const { messagesService } = await import('../messages')
+    const result = await messagesService.processMessageWithFallback({
+      requestedProvider: a,
+      request: {
+        model: 'claude-3-5',
+        max_tokens: 100,
+        messages: [{ role: 'user', content: 'hi' }]
+      } as any,
+      modelId: 'claude-3-5',
+      extraHeaders: {}
+    })
+
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.finalProviderId).toBe('a') // 留在同 provider
+      expect(result.finalModel).toBe('claude-haiku') // 降到 chain 上的 model
+    }
+    // 兩次 upstream 呼叫：claude-3-5（429）→ claude-haiku（success），都在 'a'
+    expect(mocks.messagesCreate).toHaveBeenCalledTimes(2)
+    expect(mocks.messagesCreate.mock.calls[0][0].model).toBe('claude-3-5')
+    expect(mocks.messagesCreate.mock.calls[1][0].model).toBe('claude-haiku')
   })
 
   it('400 → does not fallback', async () => {
