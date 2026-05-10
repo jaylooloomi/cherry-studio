@@ -26,6 +26,10 @@ export function invalidateProvidersCache(): void {
  * Sentinel values the API server treats as "auto-pick the provider/model".
  * Clients send `model: "auto"` (or `"random"`) when they don't want to name a
  * specific provider — the server walks the fallback chain by priority instead.
+ *
+ * NOTE: a provider whose `id` literally equals one of these sentinels would be
+ * shadowed when the client requests `model: "auto"` (or "random"). The sentinel
+ * detection runs first. Avoid naming providers `auto` / `random`.
  */
 export const AUTO_MODEL_SENTINELS = ['auto', 'random'] as const
 
@@ -36,20 +40,66 @@ export function isAutoModel(model: unknown): boolean {
 }
 
 /**
- * Returns the full ordered fallback chain for auto mode (when the client did NOT
- * name a provider). Filters by `type` (so the OpenAI chat-completion path only
- * gets openai-compatible providers) and by `enabled !== false` and
- * `fallbackEnabled !== false`. Sort key is `fallbackPriority` ascending; providers
- * without one fall back to their array index.
+ * Provider compatibility groups for fallback chains.
+ *
+ * The OpenAI chat-completion handler builds an `OpenAI` client per attempt. That
+ * client speaks the OpenAI HTTP protocol against `provider.apiHost`, so any
+ * provider that exposes an OpenAI-compatible endpoint (Ollama via `/v1`, new-api,
+ * Silicon, etc.) can transparently substitute. Anthropic-compatible providers
+ * cannot — their wire format and SDK differ.
+ *
+ * `getAvailableProviders` already restricts to `['openai', 'anthropic', 'ollama',
+ * 'new-api']`; `OPENAI_COMPATIBLE_TYPES` and `ANTHROPIC_COMPATIBLE_TYPES`
+ * partition that list.
  */
-export async function getAutoChain(type: ProviderType): Promise<Provider[]> {
-  const all = await getAvailableProviders()
-  return all
-    .filter((p) => p.type === type)
+export const OPENAI_COMPATIBLE_TYPES: readonly ProviderType[] = ['openai', 'ollama', 'new-api']
+export const ANTHROPIC_COMPATIBLE_TYPES: readonly ProviderType[] = ['anthropic']
+
+export function isOpenAICompatibleType(type: ProviderType): boolean {
+  return OPENAI_COMPATIBLE_TYPES.includes(type)
+}
+
+export function isAnthropicCompatibleType(type: ProviderType): boolean {
+  return ANTHROPIC_COMPATIBLE_TYPES.includes(type)
+}
+
+/**
+ * Family identifier used by `buildAutoChain` / `buildFallbackChainAgainst` to know
+ * which compatibility set to pull from.
+ */
+export type ChainFamily = 'openai' | 'anthropic'
+
+function compatTypesFor(family: ChainFamily): readonly ProviderType[] {
+  return family === 'openai' ? OPENAI_COMPATIBLE_TYPES : ANTHROPIC_COMPATIBLE_TYPES
+}
+
+/**
+ * Sync helper that builds an auto-mode fallback chain from a pre-fetched providers
+ * snapshot. Consumers that already hold the snapshot (e.g. `resolveOpenAIChain`)
+ * should prefer this over `getAutoChain` to avoid re-fetching and to keep the
+ * snapshot consistent with sibling reads (eliminates the `validateModelId` /
+ * `getFallbackChain` race window).
+ */
+export function buildAutoChain(family: ChainFamily, providers: Provider[]): Provider[] {
+  const compatTypes = compatTypesFor(family)
+  return providers
+    .filter((p) => compatTypes.includes(p.type))
     .map((p, idx) => ({ p, prio: p.fallbackPriority ?? idx }))
     .filter(({ p }) => p.enabled !== false && p.fallbackEnabled !== false)
     .sort((a, b) => a.prio - b.prio)
     .map(({ p }) => p)
+}
+
+/**
+ * Returns the full ordered fallback chain for auto mode (when the client did NOT
+ * name a provider). Filters by family compatibility (so the OpenAI chat-completion
+ * path also picks up ollama / new-api providers) and by `enabled !== false` and
+ * `fallbackEnabled !== false`. Sort key is `fallbackPriority` ascending; providers
+ * without one fall back to their array index.
+ */
+export async function getAutoChain(family: ChainFamily): Promise<Provider[]> {
+  const all = await getAvailableProviders()
+  return buildAutoChain(family, all)
 }
 
 export async function getAvailableProviders(): Promise<Provider[]> {
@@ -166,81 +216,90 @@ export interface ModelValidationError {
   code: string
 }
 
-export async function validateModelId(model: string): Promise<{
+export interface ModelValidationResult {
   valid: boolean
   error?: ModelValidationError
   provider?: Provider
   modelId?: string
-}> {
-  try {
-    if (!model || typeof model !== 'string') {
-      return {
-        valid: false,
-        error: {
-          type: 'invalid_format',
-          message: 'Model must be a non-empty string',
-          code: 'invalid_model_parameter'
-        }
-      }
-    }
+}
 
-    if (!model.includes(':')) {
-      return {
-        valid: false,
-        error: {
-          type: 'invalid_format',
-          message: "Invalid model format. Expected format: 'provider:model_id' (e.g., 'my-openai:gpt-4')",
-          code: 'invalid_model_format'
-        }
-      }
-    }
-
-    const modelInfo = model.split(':')
-    if (modelInfo.length < 2 || modelInfo[0].length === 0 || modelInfo[1].length === 0) {
-      return {
-        valid: false,
-        error: {
-          type: 'invalid_format',
-          message: "Invalid model format. Both provider and model_id must be non-empty. Expected: 'provider:model_id'",
-          code: 'invalid_model_format'
-        }
-      }
-    }
-
-    const providerId = modelInfo[0]
-    const modelId = getRealProviderModel(model)
-    const provider = await getProviderByModel(model)
-
-    if (!provider) {
-      return {
-        valid: false,
-        error: {
-          type: 'provider_not_found',
-          message: `Provider '${providerId}' not found, not enabled, or not supported. Only OpenAI providers are currently supported.`,
-          code: 'provider_not_found'
-        }
-      }
-    }
-
-    // Check if model exists in provider
-    const modelExists = provider.models?.some((m) => m.id === modelId)
-    if (!modelExists) {
-      const availableModels = provider.models?.map((m) => m.id).join(', ') || 'none'
-      return {
-        valid: false,
-        error: {
-          type: 'model_not_available',
-          message: `Model '${modelId}' not available in provider '${providerId}'. Available models: ${availableModels}`,
-          code: 'model_not_available'
-        }
-      }
-    }
-
+/**
+ * Race-free validation: validates `model` against a pre-fetched providers snapshot.
+ * Use this when the caller already holds the snapshot (e.g. inside `resolveOpenAIChain`)
+ * so that validation, fallback chain construction and any other lookups all see the
+ * same point-in-time state — eliminating the window where `getAvailableProviders`
+ * could be invalidated mid-request and the second read returns different data.
+ */
+export function validateModelIdAgainst(model: string, providers: Provider[]): ModelValidationResult {
+  if (!model || typeof model !== 'string') {
     return {
-      valid: true,
-      provider,
-      modelId
+      valid: false,
+      error: {
+        type: 'invalid_format',
+        message: 'Model must be a non-empty string',
+        code: 'invalid_model_parameter'
+      }
     }
+  }
+
+  if (!model.includes(':')) {
+    return {
+      valid: false,
+      error: {
+        type: 'invalid_format',
+        message: "Invalid model format. Expected format: 'provider:model_id' (e.g., 'my-openai:gpt-4')",
+        code: 'invalid_model_format'
+      }
+    }
+  }
+
+  const modelInfo = model.split(':')
+  if (modelInfo.length < 2 || modelInfo[0].length === 0 || modelInfo[1].length === 0) {
+    return {
+      valid: false,
+      error: {
+        type: 'invalid_format',
+        message: "Invalid model format. Both provider and model_id must be non-empty. Expected: 'provider:model_id'",
+        code: 'invalid_model_format'
+      }
+    }
+  }
+
+  const providerId = modelInfo[0]
+  const modelId = getRealProviderModel(model)
+  const provider = providers.find((p) => p.id === providerId)
+
+  if (!provider) {
+    return {
+      valid: false,
+      error: {
+        type: 'provider_not_found',
+        message: `Provider '${providerId}' not found, not enabled, or not supported. Only OpenAI providers are currently supported.`,
+        code: 'provider_not_found'
+      }
+    }
+  }
+
+  const modelExists = provider.models?.some((m) => m.id === modelId)
+  if (!modelExists) {
+    const availableModels = provider.models?.map((m) => m.id).join(', ') || 'none'
+    return {
+      valid: false,
+      error: {
+        type: 'model_not_available',
+        message: `Model '${modelId}' not available in provider '${providerId}'. Available models: ${availableModels}`,
+        code: 'model_not_available'
+      }
+    }
+  }
+
+  return { valid: true, provider, modelId }
+}
+
+export async function validateModelId(model: string): Promise<ModelValidationResult> {
+  try {
+    const providers = await getAvailableProviders()
+    return validateModelIdAgainst(model, providers)
   } catch (error: any) {
     logger.error('Error validating model ID', { error, model })
     return {
@@ -270,35 +329,49 @@ export function transformModelToOpenAI(model: Model, provider?: Provider): ApiMo
 }
 
 /**
+ * Sync helper that builds a normal-mode fallback chain from a pre-fetched providers
+ * snapshot. Consumers that already hold the snapshot should prefer this over
+ * `getFallbackChain` to keep all related lookups consistent (eliminates the
+ * `validateModelId` / `getFallbackChain` race window).
+ */
+export function buildFallbackChainAgainst(requested: Provider, providers: Provider[]): Provider[] {
+  if (requested.fallbackEnabled === false) return [requested]
+
+  const family: ChainFamily = isOpenAICompatibleType(requested.type) ? 'openai' : 'anthropic'
+  const compatTypes = compatTypesFor(family)
+  const candidates = providers
+    .filter((p) => compatTypes.includes(p.type))
+    .map((p, idx) => ({ p, prio: p.fallbackPriority ?? idx }))
+    .filter(({ p }) => p.enabled !== false && p.fallbackEnabled !== false)
+    .sort((a, b) => a.prio - b.prio)
+    .map(({ p }) => p)
+  const others = candidates.filter((p) => p.id !== requested.id)
+  return [requested, ...others]
+}
+
+/**
  * Returns the ordered fallback chain for a request that targets `providerId`.
  *
  * Behaviour mirrors `selectFallbackProvidersForProvider` (renderer-side selector):
  *  - The requested provider is always first.
  *  - If the requested provider has `fallbackEnabled === false`, only that provider
  *    is returned (user opted out of fallback for this provider).
- *  - Otherwise, the chain continues with all OTHER providers of the *same* type
+ *  - Otherwise, the chain continues with all OTHER providers from the same
+ *    *compatibility family* (OPENAI_COMPATIBLE_TYPES / ANTHROPIC_COMPATIBLE_TYPES)
  *    that have `enabled !== false` and `fallbackEnabled !== false`, sorted by
  *    `fallbackPriority` ascending. Providers without an explicit priority use
  *    their array index as a tiebreaker.
  *
- * Same-type filtering is required because the requesting code path (e.g. the
- * OpenAI chat-completion handler) builds an OpenAI client per attempt — Anthropic
- * type providers cannot transparently substitute in.
+ * Family filtering is required because each handler builds a single SDK client
+ * per attempt (OpenAI vs Anthropic) — providers from a different family cannot
+ * transparently substitute. Within a family, however, ollama / new-api speak
+ * the OpenAI HTTP protocol and DO substitute, so we include them.
  */
 export async function getFallbackChain(providerId: string): Promise<Provider[]> {
   const all = await getAvailableProviders()
   const requested = all.find((p) => p.id === providerId)
   if (!requested) return []
-  if (requested.fallbackEnabled === false) return [requested]
-
-  const sameType = all.filter((p) => p.type === requested.type)
-  const candidates = sameType
-    .map((p, idx) => ({ p, prio: p.fallbackPriority ?? idx }))
-    .filter(({ p }) => p.enabled !== false && p.fallbackEnabled !== false)
-    .sort((a, b) => a.prio - b.prio)
-    .map(({ p }) => p)
-  const others = candidates.filter((p) => p.id !== providerId)
-  return [requested, ...others]
+  return buildFallbackChainAgainst(requested, all)
 }
 
 export async function getProviderById(providerId: string): Promise<Provider | undefined> {

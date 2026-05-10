@@ -32,13 +32,61 @@ vi.mock('@main/services/ReduxService', () => ({
   reduxService: { select: vi.fn().mockResolvedValue([]) }
 }))
 
-vi.mock('../../utils', () => ({
-  validateModelId: mocks.validateModelId,
-  getFallbackChain: mocks.getFallbackChain,
-  getAvailableProviders: mocks.getAvailableProviders,
-  isAutoModel: (m: unknown) => typeof m === 'string' && (m === 'auto' || m === 'random'),
-  getAutoChain: vi.fn().mockResolvedValue([])
-}))
+vi.mock('../../utils', () => {
+  // Faithful in-test re-impl of the pure helpers — see chat-completion.fallback.test.ts
+  // for the rationale. Tests only need to set `getAvailableProviders`.
+  const OPENAI_COMPATIBLE_TYPES = ['openai', 'ollama', 'new-api']
+  const ANTHROPIC_COMPATIBLE_TYPES = ['anthropic']
+  const isAutoModel = (m: unknown) =>
+    typeof m === 'string' && (m.trim().toLowerCase() === 'auto' || m.trim().toLowerCase() === 'random')
+  const isOpenAICompatibleType = (t: string) => OPENAI_COMPATIBLE_TYPES.includes(t)
+  const isAnthropicCompatibleType = (t: string) => ANTHROPIC_COMPATIBLE_TYPES.includes(t)
+  const validateModelIdAgainst = (model: string, providers: any[]) => {
+    if (!model || typeof model !== 'string')
+      return { valid: false, error: { type: 'invalid_format', message: 'x', code: 'x' } }
+    if (!model.includes(':')) return { valid: false, error: { type: 'invalid_format', message: 'x', code: 'x' } }
+    const [pid, ...rest] = model.split(':')
+    const mid = rest.join(':')
+    if (!pid || !mid) return { valid: false, error: { type: 'invalid_format', message: 'x', code: 'x' } }
+    const provider = providers.find((p: any) => p.id === pid)
+    if (!provider) return { valid: false, error: { type: 'provider_not_found', message: 'x', code: 'x' } }
+    if (!provider.models?.some((m: any) => m.id === mid))
+      return { valid: false, error: { type: 'model_not_available', message: 'x', code: 'x' } }
+    return { valid: true, provider, modelId: mid }
+  }
+  const buildFallbackChainAgainst = (requested: any, providers: any[]) => {
+    if (requested.fallbackEnabled === false) return [requested]
+    const compatTypes = isOpenAICompatibleType(requested.type) ? OPENAI_COMPATIBLE_TYPES : ANTHROPIC_COMPATIBLE_TYPES
+    const candidates = providers
+      .filter((p: any) => compatTypes.includes(p.type))
+      .map((p: any, idx: number) => ({ p, prio: p.fallbackPriority ?? idx }))
+      .filter(({ p }: any) => p.enabled !== false && p.fallbackEnabled !== false)
+      .sort((a: any, b: any) => a.prio - b.prio)
+      .map(({ p }: any) => p)
+    return [requested, ...candidates.filter((p: any) => p.id !== requested.id)]
+  }
+  const buildAutoChain = (family: string, providers: any[]) => {
+    const compatTypes = family === 'openai' ? OPENAI_COMPATIBLE_TYPES : ANTHROPIC_COMPATIBLE_TYPES
+    return providers
+      .filter((p: any) => compatTypes.includes(p.type))
+      .map((p: any, idx: number) => ({ p, prio: p.fallbackPriority ?? idx }))
+      .filter(({ p }: any) => p.enabled !== false && p.fallbackEnabled !== false)
+      .sort((a: any, b: any) => a.prio - b.prio)
+      .map(({ p }: any) => p)
+  }
+  return {
+    getAvailableProviders: mocks.getAvailableProviders,
+    validateModelIdAgainst,
+    buildFallbackChainAgainst,
+    buildAutoChain,
+    isAutoModel,
+    isOpenAICompatibleType,
+    isAnthropicCompatibleType,
+    validateModelId: mocks.validateModelId,
+    getFallbackChain: mocks.getFallbackChain,
+    getAutoChain: vi.fn().mockResolvedValue([])
+  }
+})
 
 // Imports AFTER mocks
 import { __resetKeyRotatorState } from '../key-rotator'
@@ -92,9 +140,7 @@ describe('streaming fallback', () => {
   it('first provider throws 429 BEFORE first chunk → falls back to second', async () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     // Provider a's create() rejects 429.
     // Provider b's create() returns a stream with two chunks.
@@ -121,9 +167,7 @@ describe('streaming fallback', () => {
   it('first provider stream rejects on first iterator.next() → falls back', async () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     // Provider a's create() returns an iterator whose .next() rejects.
     const failingStream: AsyncIterable<any> = {
@@ -157,9 +201,7 @@ describe('streaming fallback', () => {
   it('first provider sends some chunks then errors → no fallback, error propagates inside stream', async () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     const partialStream = makeStreamThenThrow([{ id: 'partial' }], new mocks.APIError(429, 'mid-stream'))
 
@@ -191,9 +233,7 @@ describe('streaming fallback', () => {
   it('all providers fail before first chunk → throws last error', async () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     mocks.create.mockImplementation(async () => {
       throw new mocks.APIError(429, 'rate limit everywhere')
@@ -213,9 +253,7 @@ describe('streaming fallback', () => {
   it('400 from first provider → does not fallback, throws immediately', async () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     mocks.create.mockImplementation(async () => {
       throw new mocks.APIError(400, 'bad request')
@@ -230,5 +268,56 @@ describe('streaming fallback', () => {
     ).rejects.toThrow(/bad request/)
 
     expect(mocks.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('auto mode: streams from chain[0] using its own fallbackModel', async () => {
+    const a = makeProvider('a', 'k1', 'a-default')
+    const b = makeProvider('b', 'kb', 'b-default')
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
+
+    // chain[0] (a) succeeds with stream — auto mode should pick it directly.
+    mocks.create.mockImplementationOnce(async () => makeStream([{ id: 'auto-1' }, { id: 'auto-2' }]))
+
+    const { chatCompletionService } = await import('../chat-completion')
+    const result = await chatCompletionService.processStreamingCompletion({
+      model: 'auto',
+      messages: [{ role: 'user', content: 'hi' }]
+    } as any)
+
+    expect(result.provider.id).toBe('a')
+    expect(result.modelId).toBe('a-default')
+    const collected: any[] = []
+    for await (const chunk of result.stream) collected.push(chunk)
+    expect(collected).toEqual([{ id: 'auto-1' }, { id: 'auto-2' }])
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+    // Verify the upstream call used chain[0]'s fallbackModel, not "auto" literal
+    expect(mocks.create.mock.calls[0][0].model).toBe('a-default')
+  })
+
+  it('auto mode: 429 on chain[0] before first chunk → falls back to chain[1] with its own fallbackModel', async () => {
+    const a = makeProvider('a', 'k1', 'a-default')
+    const b = makeProvider('b', 'kb', 'b-default')
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
+
+    mocks.create
+      .mockImplementationOnce(async () => {
+        throw new mocks.APIError(429, 'rate limit on a')
+      })
+      .mockImplementationOnce(async () => makeStream([{ id: 'b-chunk' }]))
+
+    const { chatCompletionService } = await import('../chat-completion')
+    const result = await chatCompletionService.processStreamingCompletion({
+      model: 'random',
+      messages: [{ role: 'user', content: 'hi' }]
+    } as any)
+
+    expect(result.provider.id).toBe('b')
+    expect(result.modelId).toBe('b-default')
+    const collected: any[] = []
+    for await (const chunk of result.stream) collected.push(chunk)
+    expect(collected).toEqual([{ id: 'b-chunk' }])
+    // Both calls should have used the respective provider's fallbackModel
+    expect(mocks.create.mock.calls[0][0].model).toBe('a-default')
+    expect(mocks.create.mock.calls[1][0].model).toBe('b-default')
   })
 })

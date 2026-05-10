@@ -6,10 +6,31 @@ import { buildClaudeCodeSystemMessage, getSdkClient } from '@shared/anthropic'
 import type { Provider } from '@types'
 import type { Response } from 'express'
 
+import type { ModelValidationError } from '../utils'
+import {
+  buildAutoChain,
+  buildFallbackChainAgainst,
+  getAvailableProviders,
+  isAnthropicCompatibleType,
+  isAutoModel,
+  validateModelIdAgainst
+} from '../utils'
 import type { ExecuteMode, FallbackResult } from './provider-fallback'
 import { ProviderFallbackService } from './provider-fallback'
 
 const logger = loggerService.withContext('MessagesService')
+
+/**
+ * Thrown by `resolveAnthropicChain` when validation fails or the chain can't be built.
+ * Carries a structured `ModelValidationError` payload so the route can map it cleanly to
+ * a 400 Anthropic-shaped error response.
+ */
+export class MessagesModelError extends Error {
+  constructor(public readonly error: ModelValidationError) {
+    super(`Anthropic message validation failed: ${error.message}`)
+    this.name = 'MessagesModelError'
+  }
+}
 const EXCLUDED_FORWARD_HEADERS: ReadonlySet<string> = new Set([
   'host',
   'x-api-key',
@@ -309,6 +330,58 @@ export class MessagesService {
     // shallow clone with the desired key so each fallback attempt uses the right credential.
     const cloned: Provider = { ...provider, apiKey }
     return getSdkClient(cloned, null, extraHeaders)
+  }
+
+  /**
+   * Resolve the fallback chain + sticky cache key + mode for an `/v1/messages` request.
+   * Mirrors `ChatCompletionService.resolveOpenAIChain` to keep the two endpoints symmetric.
+   * Reads `getAvailableProviders` ONCE so validation and chain construction see a single
+   * point-in-time snapshot (race-free against concurrent cache invalidation).
+   *
+   * Throws an error wrapping a `ModelValidationError` payload that the caller can map
+   * to an Anthropic-shaped error response.
+   */
+  async resolveAnthropicChain(request: MessageCreateParams): Promise<{
+    chain: Provider[]
+    stickyKey: string
+    mode: ExecuteMode
+  }> {
+    const providers = await getAvailableProviders()
+
+    if (isAutoModel(request.model)) {
+      const chain = buildAutoChain('anthropic', providers)
+      if (chain.length === 0) {
+        throw new MessagesModelError({
+          type: 'provider_not_found',
+          message: 'No Anthropic-compatible providers configured for auto mode',
+          code: 'no_auto_providers'
+        })
+      }
+      logger.debug('Resolved auto-mode chain (anthropic)', { chain: chain.map((p) => p.id) })
+      return { chain, stickyKey: '__auto__:anthropic', mode: 'auto' }
+    }
+
+    const validation = validateModelIdAgainst(request.model, providers)
+    if (!validation.valid) {
+      throw new MessagesModelError(validation.error!)
+    }
+    const requestedProvider = validation.provider!
+    const modelId = validation.modelId!
+
+    if (!isAnthropicCompatibleType(requestedProvider.type)) {
+      throw new MessagesModelError({
+        type: 'unsupported_provider_type',
+        message: `Provider '${requestedProvider.id}' of type '${requestedProvider.type}' is not supported for Anthropic /v1/messages`,
+        code: 'unsupported_provider_type'
+      })
+    }
+
+    const chain = buildFallbackChainAgainst(requestedProvider, providers)
+    logger.debug('Resolved fallback chain (anthropic)', {
+      primary: requestedProvider.id,
+      chain: chain.map((p) => p.id)
+    })
+    return { chain, stickyKey: modelId, mode: 'normal' }
   }
 
   /**

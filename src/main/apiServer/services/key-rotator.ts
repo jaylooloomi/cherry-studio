@@ -41,6 +41,21 @@ const cooldownMap: Map<string, Map<string, CooldownState>> = new Map()
 
 const scopeKey = (providerId: string, modelId: string): string => `${providerId}::${modelId}`
 
+/**
+ * Remove cool-down entries whose TTL has expired from the given scope. Callers
+ * should call this on writes (markFailed) so long-running processes do not
+ * accumulate orphan entries from removed providers/models.
+ */
+function sweepExpiredCooldowns(scope: string): void {
+  const inner = cooldownMap.get(scope)
+  if (!inner) return
+  const now = Date.now()
+  for (const [key, state] of inner) {
+    if (state.expiresAt <= now) inner.delete(key)
+  }
+  if (inner.size === 0) cooldownMap.delete(scope)
+}
+
 export class KeyRotator {
   private readonly keys: string[]
   private cursor = 0
@@ -94,6 +109,12 @@ export class KeyRotator {
     const inner = cooldownMap.get(this.scope) ?? new Map<string, CooldownState>()
     inner.set(key, { expiresAt: Date.now() + COOLDOWN_MS[reason], reason })
     cooldownMap.set(this.scope, inner)
+    // Bounded-cost GC: opportunistically purge expired entries from this scope on
+    // every write. Prevents unbounded growth when providers/models are removed
+    // from settings — their old cool-down entries would otherwise linger forever
+    // because no future read paths would touch the scope. Cost: O(n) over keys
+    // in this scope per failure, which is tiny in practice.
+    sweepExpiredCooldowns(this.scope)
   }
 
   markSuccess(key: string): void {

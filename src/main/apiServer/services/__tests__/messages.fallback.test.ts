@@ -95,8 +95,6 @@ describe('messagesService.processMessageWithFallback (non-streaming)', () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb')
 
-    mocks.getFallbackChain.mockResolvedValue([a, b])
-
     mocks.messagesCreate
       .mockImplementationOnce(async () => {
         throw new mocks.APIError(429, 'rate limit')
@@ -128,8 +126,6 @@ describe('messagesService.processMessageWithFallback (non-streaming)', () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb', 'claude-haiku-fast')
 
-    mocks.getFallbackChain.mockResolvedValue([a, b])
-
     mocks.messagesCreate
       .mockImplementationOnce(async () => {
         throw new mocks.APIError(403, 'forbidden')
@@ -158,8 +154,6 @@ describe('messagesService.processMessageWithFallback (non-streaming)', () => {
   it('Layer 2 model降級 on 429 within same Anthropic provider', async () => {
     const a = makeProvider('a', 'k1', undefined, ['claude-haiku'])
     const b = makeProvider('b', 'kb')
-
-    mocks.getFallbackChain.mockResolvedValue([a, b])
 
     // claude-3-5 → 429, claude-haiku → success on same provider 'a'
     mocks.messagesCreate.mockImplementation(async (req: any) => {
@@ -231,8 +225,6 @@ describe('messagesService.processMessageWithFallback (non-streaming)', () => {
   it('400 → does not fallback', async () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb')
-
-    mocks.getFallbackChain.mockResolvedValue([a, b])
 
     mocks.messagesCreate.mockImplementation(async () => {
       throw new mocks.APIError(400, 'bad request')

@@ -4,7 +4,14 @@ import type { Provider } from '@types'
 
 import { loggerService } from '../../services/LoggerService'
 import type { ModelValidationError } from '../utils'
-import { getAutoChain, getFallbackChain, isAutoModel, validateModelId } from '../utils'
+import {
+  buildAutoChain,
+  buildFallbackChainAgainst,
+  getAvailableProviders,
+  isAutoModel,
+  isOpenAICompatibleType,
+  validateModelIdAgainst
+} from '../utils'
 import type { ExecuteMode } from './provider-fallback'
 import { ProviderFallbackService } from './provider-fallback'
 
@@ -29,108 +36,7 @@ export class ChatCompletionModelError extends Error {
   }
 }
 
-export type PrepareRequestResult =
-  | { status: 'validation_error'; errors: string[] }
-  | { status: 'model_error'; error: ModelValidationError }
-  | {
-      status: 'ok'
-      provider: Provider
-      modelId: string
-      client: OpenAI
-      providerRequest: ChatCompletionCreateParams
-    }
-
 export class ChatCompletionService {
-  async resolveProviderContext(
-    model: string
-  ): Promise<
-    { ok: false; error: ModelValidationError } | { ok: true; provider: Provider; modelId: string; client: OpenAI }
-  > {
-    const modelValidation = await validateModelId(model)
-    if (!modelValidation.valid) {
-      return {
-        ok: false,
-        error: modelValidation.error!
-      }
-    }
-
-    const provider = modelValidation.provider!
-
-    if (provider.type !== 'openai') {
-      return {
-        ok: false,
-        error: {
-          type: 'unsupported_provider_type',
-          message: `Provider '${provider.id}' of type '${provider.type}' is not supported for OpenAI chat completions`,
-          code: 'unsupported_provider_type'
-        }
-      }
-    }
-
-    const modelId = modelValidation.modelId!
-
-    // If multiple API keys are configured (comma-separated), use the first one.
-    // Matches the main-process convention in OpenClawService.
-    const apiKey = provider.apiKey ? provider.apiKey.split(',')[0].trim() : ''
-
-    const client = new OpenAI({
-      baseURL: provider.apiHost,
-      apiKey
-    })
-
-    return {
-      ok: true,
-      provider,
-      modelId,
-      client
-    }
-  }
-
-  async prepareRequest(request: ChatCompletionCreateParams, stream: boolean): Promise<PrepareRequestResult> {
-    const requestValidation = this.validateRequest(request)
-    if (!requestValidation.isValid) {
-      return {
-        status: 'validation_error',
-        errors: requestValidation.errors
-      }
-    }
-
-    const providerContext = await this.resolveProviderContext(request.model)
-    if (!providerContext.ok) {
-      return {
-        status: 'model_error',
-        error: providerContext.error
-      }
-    }
-
-    const { provider, modelId, client } = providerContext
-
-    logger.debug('Model validation successful', {
-      provider: provider.id,
-      providerType: provider.type,
-      modelId,
-      fullModelId: request.model
-    })
-
-    return {
-      status: 'ok',
-      provider,
-      modelId,
-      client,
-      providerRequest: stream
-        ? {
-            ...request,
-            model: modelId,
-            stream: true as const
-          }
-        : {
-            ...request,
-            model: modelId,
-            stream: false as const
-          }
-    }
-  }
-
   validateRequest(request: ChatCompletionCreateParams): ValidationResult {
     const errors: string[] = []
 
@@ -174,19 +80,24 @@ export class ChatCompletionService {
 
   /**
    * Resolve the fallback chain + sticky cache key + mode based on the requested model.
+   * Reads `getAvailableProviders` ONCE and reuses the snapshot for validation and chain
+   * construction so concurrent cache invalidations cannot leave the two reads inconsistent.
+   *
    * Two paths:
-   *   - Normal: model is `provider:modelId` — chain[0] is the named provider.
-   *   - Auto: model is `auto` / `random` sentinel — chain is all enabled openai-type
+   *   - Normal: model is `provider:modelId` — chain[0] is the named provider, plus the
+   *     rest of the OpenAI-compatible (openai/ollama/new-api) providers by priority.
+   *   - Auto: model is `auto` / `random` sentinel — chain is all enabled OpenAI-compatible
    *     providers by priority; every provider uses its own fallbackModel/models[0].
    */
   private async resolveOpenAIChain(request: ChatCompletionCreateParams): Promise<{
     chain: Provider[]
     stickyKey: string
     mode: ExecuteMode
-    requestedProviderForLog: string
   }> {
+    const providers = await getAvailableProviders()
+
     if (isAutoModel(request.model)) {
-      const chain = await getAutoChain('openai')
+      const chain = buildAutoChain('openai', providers)
       if (chain.length === 0) {
         throw new ChatCompletionModelError({
           type: 'provider_not_found',
@@ -194,17 +105,20 @@ export class ChatCompletionService {
           code: 'no_auto_providers'
         })
       }
-      return { chain, stickyKey: '__auto__:openai', mode: 'auto', requestedProviderForLog: 'auto' }
+      logger.debug('Resolved auto-mode chain (openai)', {
+        chain: chain.map((p) => p.id)
+      })
+      return { chain, stickyKey: '__auto__:openai', mode: 'auto' }
     }
 
-    const modelValidation = await validateModelId(request.model)
+    const modelValidation = validateModelIdAgainst(request.model, providers)
     if (!modelValidation.valid) {
       throw new ChatCompletionModelError(modelValidation.error!)
     }
     const requestedProvider = modelValidation.provider!
     const originalModelId = modelValidation.modelId!
 
-    if (requestedProvider.type !== 'openai') {
+    if (!isOpenAICompatibleType(requestedProvider.type)) {
       throw new ChatCompletionModelError({
         type: 'unsupported_provider_type',
         message: `Provider '${requestedProvider.id}' of type '${requestedProvider.type}' is not supported for OpenAI chat completions`,
@@ -212,8 +126,12 @@ export class ChatCompletionService {
       })
     }
 
-    const chain = await getFallbackChain(requestedProvider.id)
-    return { chain, stickyKey: originalModelId, mode: 'normal', requestedProviderForLog: requestedProvider.id }
+    const chain = buildFallbackChainAgainst(requestedProvider, providers)
+    logger.debug('Resolved fallback chain', {
+      primary: requestedProvider.id,
+      chain: chain.map((p) => p.id)
+    })
+    return { chain, stickyKey: originalModelId, mode: 'normal' }
   }
 
   async processCompletion(request: ChatCompletionCreateParams): Promise<{
@@ -234,13 +152,7 @@ export class ChatCompletionService {
         throw new ChatCompletionValidationError(requestValidation.errors)
       }
 
-      const { chain, stickyKey, mode, requestedProviderForLog } = await this.resolveOpenAIChain(request)
-
-      logger.debug('Resolved fallback chain', {
-        mode,
-        primary: requestedProviderForLog,
-        chain: chain.map((p) => p.id)
-      })
+      const { chain, stickyKey, mode } = await this.resolveOpenAIChain(request)
 
       const fallbackResult = await ProviderFallbackService.execute(
         chain,
@@ -345,13 +257,7 @@ export class ChatCompletionService {
         throw new ChatCompletionValidationError(requestValidation.errors)
       }
 
-      const { chain, stickyKey, mode, requestedProviderForLog } = await this.resolveOpenAIChain(request)
-
-      logger.debug('Resolved fallback chain (streaming)', {
-        mode,
-        primary: requestedProviderForLog,
-        chain: chain.map((p) => p.id)
-      })
+      const { chain, stickyKey, mode } = await this.resolveOpenAIChain(request)
 
       const fallbackResult = await ProviderFallbackService.execute(
         chain,

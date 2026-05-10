@@ -36,14 +36,63 @@ vi.mock('@main/services/ReduxService', () => ({
 
 vi.mock('../../utils', async () => {
   // Don't import the real module — its transitive electron imports break in test env.
-  // We only need the symbols chat-completion.ts uses.
+  // We provide either (a) test-controllable async mocks (`getAvailableProviders`) or
+  // (b) faithful re-implementations of the pure helpers that match the production
+  // implementation byte-for-byte. Tests only need to set `getAvailableProviders`
+  // — the sync helpers operate on its result deterministically.
+  const OPENAI_COMPATIBLE_TYPES = ['openai', 'ollama', 'new-api']
+  const ANTHROPIC_COMPATIBLE_TYPES = ['anthropic']
+  const isAutoModel = (m: unknown) =>
+    typeof m === 'string' && (m.trim().toLowerCase() === 'auto' || m.trim().toLowerCase() === 'random')
+  const isOpenAICompatibleType = (t: string) => OPENAI_COMPATIBLE_TYPES.includes(t)
+  const isAnthropicCompatibleType = (t: string) => ANTHROPIC_COMPATIBLE_TYPES.includes(t)
+  const validateModelIdAgainst = (model: string, providers: any[]) => {
+    if (!model || typeof model !== 'string')
+      return { valid: false, error: { type: 'invalid_format', message: 'Model must be a non-empty string', code: 'x' } }
+    if (!model.includes(':'))
+      return { valid: false, error: { type: 'invalid_format', message: 'Invalid model format', code: 'x' } }
+    const [providerId, ...rest] = model.split(':')
+    const modelId = rest.join(':')
+    if (!providerId || !modelId)
+      return { valid: false, error: { type: 'invalid_format', message: 'empty parts', code: 'x' } }
+    const provider = providers.find((p: any) => p.id === providerId)
+    if (!provider) return { valid: false, error: { type: 'provider_not_found', message: 'not found', code: 'x' } }
+    const modelExists = provider.models?.some((m: any) => m.id === modelId)
+    if (!modelExists)
+      return { valid: false, error: { type: 'model_not_available', message: 'not available', code: 'x' } }
+    return { valid: true, provider, modelId }
+  }
+  const buildFallbackChainAgainst = (requested: any, providers: any[]) => {
+    if (requested.fallbackEnabled === false) return [requested]
+    const compatTypes = isOpenAICompatibleType(requested.type) ? OPENAI_COMPATIBLE_TYPES : ANTHROPIC_COMPATIBLE_TYPES
+    const candidates = providers
+      .filter((p: any) => compatTypes.includes(p.type))
+      .map((p: any, idx: number) => ({ p, prio: p.fallbackPriority ?? idx }))
+      .filter(({ p }: any) => p.enabled !== false && p.fallbackEnabled !== false)
+      .sort((a: any, b: any) => a.prio - b.prio)
+      .map(({ p }: any) => p)
+    return [requested, ...candidates.filter((p: any) => p.id !== requested.id)]
+  }
+  const buildAutoChain = (family: string, providers: any[]) => {
+    const compatTypes = family === 'openai' ? OPENAI_COMPATIBLE_TYPES : ANTHROPIC_COMPATIBLE_TYPES
+    return providers
+      .filter((p: any) => compatTypes.includes(p.type))
+      .map((p: any, idx: number) => ({ p, prio: p.fallbackPriority ?? idx }))
+      .filter(({ p }: any) => p.enabled !== false && p.fallbackEnabled !== false)
+      .sort((a: any, b: any) => a.prio - b.prio)
+      .map(({ p }: any) => p)
+  }
   return {
+    getAvailableProviders: mocks.getAvailableProviders,
+    validateModelIdAgainst,
+    buildFallbackChainAgainst,
+    buildAutoChain,
+    isAutoModel,
+    isOpenAICompatibleType,
+    isAnthropicCompatibleType,
+    // Legacy async helpers — kept for any test that still references them.
     validateModelId: mocks.validateModelId,
     getFallbackChain: mocks.getFallbackChain,
-    getAvailableProviders: mocks.getAvailableProviders,
-    // Auto-mode helpers (the existing tests use normal mode, so isAutoModel always returns false
-    // and getAutoChain is never reached — but the symbols must exist for the import to succeed).
-    isAutoModel: (m: unknown) => typeof m === 'string' && (m === 'auto' || m === 'random'),
     getAutoChain: vi.fn().mockResolvedValue([])
   }
 })
@@ -82,13 +131,7 @@ describe('chat-completion fallback integration (non-streaming)', () => {
   it('first provider 429 → second provider serves request', async () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({
-      valid: true,
-      provider: a,
-      modelId: 'gpt-4o'
-    })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     // First call (provider a) throws 429; second call (provider b) succeeds.
     mocks.create
@@ -121,9 +164,7 @@ describe('chat-completion fallback integration (non-streaming)', () => {
   it('all providers 429 → throws last error', async () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     mocks.create.mockImplementation(async () => {
       throw new mocks.APIError(429, 'rate limit on every provider')
@@ -143,9 +184,7 @@ describe('chat-completion fallback integration (non-streaming)', () => {
   it('uses fallbackModel when falling back', async () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb', 'claude-sonnet-4-5')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     mocks.create
       .mockImplementationOnce(async () => {
@@ -169,9 +208,7 @@ describe('chat-completion fallback integration (non-streaming)', () => {
   it('400 from first provider → does not fallback, throws immediately', async () => {
     const a = makeProvider('a', 'k1')
     const b = makeProvider('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     mocks.create.mockImplementation(async () => {
       throw new mocks.APIError(400, 'bad request')
@@ -191,9 +228,7 @@ describe('chat-completion fallback integration (non-streaming)', () => {
   it('rotates keys within same provider before falling back', async () => {
     const a = makeProvider('a', 'k1,k2,k3')
     const b = makeProvider('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     mocks.create
       .mockImplementationOnce(async () => {
@@ -244,9 +279,7 @@ describe('chat-completion Layer 2 model降級 (non-streaming)', () => {
   it('降級 model on 429 within same provider before switching providers', async () => {
     const a = makeProviderWithChain('a', 'k1', ['gpt-4o-mini', 'gpt-3.5'])
     const b = makeProviderWithChain('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     // gpt-4o gets 429, gpt-4o-mini succeeds — never reach b.
     mocks.create.mockImplementation(async (req: any) => {
@@ -272,9 +305,7 @@ describe('chat-completion Layer 2 model降級 (non-streaming)', () => {
 
   it('rotates ALL keys on requested model BEFORE降級', async () => {
     const a = makeProviderWithChain('a', 'k1,k2', ['gpt-4o-mini'])
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a])
+    mocks.getAvailableProviders.mockResolvedValue([a])
 
     // gpt-4o always 429 (both keys), gpt-4o-mini succeeds.
     mocks.create.mockImplementation(async (req: any) => {
@@ -298,9 +329,7 @@ describe('chat-completion Layer 2 model降級 (non-streaming)', () => {
   it('does NOT降級 model on 403 (key issue), goes to next provider', async () => {
     const a = makeProviderWithChain('a', 'k1', ['gpt-4o-mini'])
     const b = makeProviderWithChain('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     mocks.create.mockImplementation(async (req: any) => {
       if (req.model === 'gpt-4o' && req.model && mocks.OpenAICtor.mock.calls.slice(-1)[0][0].apiKey === 'k1') {
@@ -324,9 +353,7 @@ describe('chat-completion Layer 2 model降級 (non-streaming)', () => {
   it('5xx skips entire provider (no key rotation, no model降級)', async () => {
     const a = makeProviderWithChain('a', 'k1,k2', ['gpt-4o-mini'])
     const b = makeProviderWithChain('b', 'kb')
-
-    mocks.validateModelId.mockResolvedValue({ valid: true, provider: a, modelId: 'gpt-4o' })
-    mocks.getFallbackChain.mockResolvedValue([a, b])
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
 
     mocks.create.mockImplementation(async (req: any) => {
       const lastCtor = mocks.OpenAICtor.mock.calls.slice(-1)[0][0]
