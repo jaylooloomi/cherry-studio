@@ -31,14 +31,8 @@ const FallbackSettings: FC = () => {
   // Snapshot the current ordered ids so move-up / move-down can swap them.
   const orderedIds = useMemo(() => providers.map((p) => p.id), [providers])
 
-  // Tell main process to drop its 10s provider-list cache so the next /v1/* request
-  // picks up the change immediately instead of using stale data. Best-effort — if
-  // the IPC isn't available (e.g. in test/jsdom env) we silently skip.
-  const invalidateApiServerCache = useCallback(() => {
-    window.api?.apiServer?.invalidateProvidersCache?.().catch(() => {
-      /* swallow — invalidation is an optimisation, not a correctness requirement */
-    })
-  }, [])
+  // NOTE: API-server provider cache is invalidated automatically by a global
+  // store.subscribe in init.ts — no per-handler IPC needed here.
 
   const handleMove = useCallback(
     (id: string, direction: -1 | 1) => {
@@ -49,33 +43,29 @@ const FallbackSettings: FC = () => {
       const next = [...orderedIds]
       ;[next[idx], next[target]] = [next[target], next[idx]]
       dispatch(reorderFallbackPriority(next))
-      invalidateApiServerCache()
     },
-    [orderedIds, dispatch, invalidateApiServerCache]
+    [orderedIds, dispatch]
   )
 
   const handleToggle = useCallback(
     (id: string, enabled: boolean) => {
       dispatch(updateProviderFallback({ id, fallbackEnabled: enabled }))
-      invalidateApiServerCache()
     },
-    [dispatch, invalidateApiServerCache]
+    [dispatch]
   )
 
   const handleModelChange = useCallback(
     (id: string, model: string | undefined) => {
       dispatch(updateProviderFallback({ id, fallbackModel: model }))
-      invalidateApiServerCache()
     },
-    [dispatch, invalidateApiServerCache]
+    [dispatch]
   )
 
   const handleChainChange = useCallback(
     (id: string, chain: string[]) => {
       dispatch(updateProviderModelFallbackChain({ id, modelFallbackChain: chain }))
-      invalidateApiServerCache()
     },
-    [dispatch, invalidateApiServerCache]
+    [dispatch]
   )
 
   if (providers.length === 0) {
