@@ -5432,6 +5432,14 @@
       "docs_more_details": "for more details",
       "fallback": {
         "description": "When a provider returns a rate-limit or error, requests are retried through the providers below in order.",
+        "model_chain": {
+          "add": "Add",
+          "add_placeholder": "Add a fallback model",
+          "description": "Try these models on this provider (in order) if the requested model is rate-limited.",
+          "empty": "No fallback models set.",
+          "remove": "Remove",
+          "title": "Model fallback chain"
+        },
         "model_placeholder": "Use original model",
         "move_down": "Move down",
         "move_up": "Move up",

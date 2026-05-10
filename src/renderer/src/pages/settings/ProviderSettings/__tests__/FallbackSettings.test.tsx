@@ -128,3 +128,70 @@ describe('FallbackSettings', () => {
     expect(screen.getByText(/No providers available/i)).toBeTruthy()
   })
 })
+
+describe('FallbackSettings — Layer 2 model fallback chain editor', () => {
+  const providerWithModels = (overrides: Partial<Provider> = {}): Provider =>
+    ({
+      id: 'a',
+      type: 'openai',
+      name: 'A',
+      apiKey: 'k',
+      apiHost: 'https://a',
+      models: [
+        { id: 'gpt-4o', name: 'GPT-4o', provider: 'a' } as any,
+        { id: 'gpt-4o-mini', name: 'GPT-4o-mini', provider: 'a' } as any,
+        { id: 'gpt-3.5', name: 'GPT-3.5', provider: 'a' } as any
+      ],
+      enabled: true,
+      ...overrides
+    }) as Provider
+
+  it('chain editor is collapsed by default; expands when toggled', () => {
+    renderWithStore([providerWithModels()])
+    expect(screen.queryByTestId('fallback-chain-editor-a')).toBeNull()
+    fireEvent.click(screen.getByTestId('fallback-chain-toggle-a'))
+    expect(screen.getByTestId('fallback-chain-editor-a')).toBeTruthy()
+  })
+
+  it('shows empty state when no chain configured', () => {
+    renderWithStore([providerWithModels()])
+    fireEvent.click(screen.getByTestId('fallback-chain-toggle-a'))
+    expect(screen.getByText(/No fallback models set/i)).toBeTruthy()
+  })
+
+  it('renders the existing chain in order', () => {
+    renderWithStore([providerWithModels({ modelFallbackChain: ['gpt-4o-mini', 'gpt-3.5'] })])
+    fireEvent.click(screen.getByTestId('fallback-chain-toggle-a'))
+    expect(screen.getByTestId('fallback-chain-item-a-gpt-4o-mini')).toBeTruthy()
+    expect(screen.getByTestId('fallback-chain-item-a-gpt-3.5')).toBeTruthy()
+    // Index labels 1 and 2
+    const list = screen.getByTestId('fallback-chain-list-a')
+    expect(list.textContent).toMatch(/1.*gpt-4o-mini.*2.*gpt-3\.5/s)
+  })
+
+  it('removes a chain item when × clicked', () => {
+    const { store } = renderWithStore([
+      providerWithModels({ modelFallbackChain: ['gpt-4o-mini', 'gpt-3.5'] })
+    ])
+    fireEvent.click(screen.getByTestId('fallback-chain-toggle-a'))
+    fireEvent.click(screen.getByTestId('fallback-chain-remove-a-gpt-4o-mini'))
+    const a = store.getState().llm.providers.find((p: Provider) => p.id === 'a')
+    expect(a?.modelFallbackChain).toEqual(['gpt-3.5'])
+  })
+
+  it('moves a chain item down with the arrow', () => {
+    const { store } = renderWithStore([
+      providerWithModels({ modelFallbackChain: ['gpt-4o-mini', 'gpt-3.5'] })
+    ])
+    fireEvent.click(screen.getByTestId('fallback-chain-toggle-a'))
+    fireEvent.click(screen.getByTestId('fallback-chain-down-a-gpt-4o-mini'))
+    const a = store.getState().llm.providers.find((p: Provider) => p.id === 'a')
+    expect(a?.modelFallbackChain).toEqual(['gpt-3.5', 'gpt-4o-mini'])
+  })
+
+  it('badge count reflects chain length on the toggle button', () => {
+    renderWithStore([providerWithModels({ modelFallbackChain: ['gpt-4o-mini', 'gpt-3.5'] })])
+    const toggle = screen.getByTestId('fallback-chain-toggle-a')
+    expect(toggle.textContent).toMatch(/2/)
+  })
+})

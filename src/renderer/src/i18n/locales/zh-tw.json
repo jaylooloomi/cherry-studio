@@ -5432,6 +5432,14 @@
       "docs_more_details": "檢視更多細節",
       "fallback": {
         "description": "當某個提供商出現限流或錯誤時，請求將依下方順序自動切換到其他提供商。",
+        "model_chain": {
+          "add": "新增",
+          "add_placeholder": "新增降級 model",
+          "description": "當原請求 model 限流時，依序嘗試此 provider 上的這些 model。",
+          "empty": "尚未設定降級 model。",
+          "remove": "移除",
+          "title": "Model 降級鏈"
+        },
         "model_placeholder": "使用原始模型",
         "move_down": "下移",
         "move_up": "上移",
