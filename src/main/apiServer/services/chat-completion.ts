@@ -232,8 +232,8 @@ export class ChatCompletionService {
       }
 
       const finalProvider = chain.find((p) => p.id === fallbackResult.finalProviderId) ?? requestedProvider
-      const finalModel =
-        finalProvider.id === requestedProvider.id ? originalModelId : (finalProvider.fallbackModel ?? originalModelId)
+      // Use finalModel from the fallback service so Layer 2 (model降級) is reflected.
+      const finalModel = fallbackResult.finalModel
 
       logger.info('Chat completion processed', {
         modelId: finalModel,
@@ -352,8 +352,8 @@ export class ChatCompletionService {
       }
 
       const finalProvider = chain.find((p) => p.id === fallbackResult.finalProviderId) ?? requestedProvider
-      const finalModel =
-        finalProvider.id === requestedProvider.id ? originalModelId : (finalProvider.fallbackModel ?? originalModelId)
+      // Use finalModel from the fallback service so Layer 2 (model降級) is reflected.
+      const finalModel = fallbackResult.finalModel
 
       const { firstChunk, iterator } = fallbackResult.value
 

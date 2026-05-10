@@ -61,6 +61,10 @@ export interface FallbackSuccess<T> {
   value: T
   attempts: AttemptRecord[]
   finalProviderId: string
+  /** The model id actually used for the successful attempt. May differ from the user's
+   *  requested model when the request was served by a fallback provider (uses its
+   *  `fallbackModel`) or after a Layer 2 model降級 (uses an entry from `modelFallbackChain`). */
+  finalModel: string
   finalKey: string
 }
 
@@ -274,6 +278,7 @@ export const ProviderFallbackService = {
               value,
               attempts,
               finalProviderId: provider.id,
+              finalModel: model,
               finalKey: stickyKey
             }
           } catch (err) {
@@ -325,6 +330,7 @@ export const ProviderFallbackService = {
               value,
               attempts,
               finalProviderId: provider.id,
+              finalModel: model,
               finalKey: key
             }
           } catch (err) {
