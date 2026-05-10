@@ -1,10 +1,6 @@
 import { ProviderAvatar } from '@renderer/components/ProviderAvatar'
 import { useAppDispatch, useAppSelector } from '@renderer/store'
-import {
-  reorderFallbackPriority,
-  updateProviderFallback,
-  updateProviderModelFallbackChain
-} from '@renderer/store/llm'
+import { reorderFallbackPriority, updateProviderFallback, updateProviderModelFallbackChain } from '@renderer/store/llm'
 import { selectFallbackProviders } from '@renderer/store/selectors/llm'
 import type { Provider } from '@renderer/types'
 import { Button, Card, Empty, Select, Switch, Tag } from 'antd'
@@ -132,12 +128,10 @@ const ProviderRow: FC<ProviderRowProps> = ({
     [provider.models]
   )
   const [chainExpanded, setChainExpanded] = useState(false)
-  const chain = provider.modelFallbackChain ?? []
+  const chain = useMemo(() => provider.modelFallbackChain ?? [], [provider.modelFallbackChain])
   const availableForChain = useMemo(
     () =>
-      (provider.models ?? [])
-        .filter((m) => !chain.includes(m.id))
-        .map((m) => ({ label: m.name || m.id, value: m.id })),
+      (provider.models ?? []).filter((m) => !chain.includes(m.id)).map((m) => ({ label: m.name || m.id, value: m.id })),
     [provider.models, chain]
   )
 

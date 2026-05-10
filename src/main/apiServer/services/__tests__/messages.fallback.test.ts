@@ -60,12 +60,7 @@ vi.mock('../../utils', () => ({
 import { __resetKeyRotatorState } from '../key-rotator'
 import { ProviderFallbackService } from '../provider-fallback'
 
-const makeProvider = (
-  id: string,
-  apiKey: string,
-  fallbackModel?: string,
-  modelFallbackChain?: string[]
-): Provider =>
+const makeProvider = (id: string, apiKey: string, fallbackModel?: string, modelFallbackChain?: string[]): Provider =>
   ({
     id,
     name: id,

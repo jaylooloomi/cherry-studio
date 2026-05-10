@@ -170,9 +170,7 @@ describe('FallbackSettings — Layer 2 model fallback chain editor', () => {
   })
 
   it('removes a chain item when × clicked', () => {
-    const { store } = renderWithStore([
-      providerWithModels({ modelFallbackChain: ['gpt-4o-mini', 'gpt-3.5'] })
-    ])
+    const { store } = renderWithStore([providerWithModels({ modelFallbackChain: ['gpt-4o-mini', 'gpt-3.5'] })])
     fireEvent.click(screen.getByTestId('fallback-chain-toggle-a'))
     fireEvent.click(screen.getByTestId('fallback-chain-remove-a-gpt-4o-mini'))
     const a = store.getState().llm.providers.find((p: Provider) => p.id === 'a')
@@ -180,9 +178,7 @@ describe('FallbackSettings — Layer 2 model fallback chain editor', () => {
   })
 
   it('moves a chain item down with the arrow', () => {
-    const { store } = renderWithStore([
-      providerWithModels({ modelFallbackChain: ['gpt-4o-mini', 'gpt-3.5'] })
-    ])
+    const { store } = renderWithStore([providerWithModels({ modelFallbackChain: ['gpt-4o-mini', 'gpt-3.5'] })])
     fireEvent.click(screen.getByTestId('fallback-chain-toggle-a'))
     fireEvent.click(screen.getByTestId('fallback-chain-down-a-gpt-4o-mini'))
     const a = store.getState().llm.providers.find((p: Provider) => p.id === 'a')
