@@ -19,10 +19,18 @@
  *    than 401/403/429) are re-thrown immediately so that genuine 400 "bad
  *    request" responses don't trigger a cascade across every configured
  *    provider.
- *  - Server (5xx) errors here are always treated as fallback-worthy. The plan
- *    mentions a "first 5xx is free" optimisation; we keep the simpler version
- *    (cool-down on every 5xx) to avoid extra global state per (provider,key).
- *    The simplification is documented in PROGRESS.md.
+ *  - 5xx (server error) skips the rest of the current provider entirely (no key
+ *    rotation, no model降級) and jumps to the next provider in the chain. The
+ *    rationale: 5xx indicates an upstream problem at the provider level — neither
+ *    rotating keys nor降級ing the model can save it. (Behaviour change in
+ *    Layer 2; previously 5xx was treated as a cool-down trigger.)
+ *  - Layer 2 (same-provider model降級): each provider may declare a
+ *    `modelFallbackChain` of alternative model ids. After all keys exhaust on the
+ *    requested model with 429s, we move to the next model in the chain and start
+ *    a fresh KeyRotator for that (provider, model) tuple. Cool-downs from prior
+ *    model attempts do NOT carry over (KeyRotator is scoped by model). 401/403
+ *    failures do NOT trigger model降級 — those indicate key issues, which
+ *    persist regardless of model.
  */
 
 import { loggerService } from '@main/services/LoggerService'
@@ -167,12 +175,38 @@ export const ProviderFallbackService = {
   },
 
   /**
-   * Main entrypoint. Walks `chain` until either `fn` resolves or every provider/key has been
-   * exhausted (or a non-fallback error is encountered, which is rethrown).
+   * Build the ordered list of model ids to try on a single provider.
    *
-   * @param chain Already-sorted provider list. The first entry is treated as the "primary"
-   *              provider (uses `originalModelId`); subsequent entries use `provider.fallbackModel`
-   *              if present, otherwise `originalModelId`.
+   * - For the *primary* provider (chain[0] of the un-reordered chain), the first model is the
+   *   user's `originalModelId`.
+   * - For every other provider, the first model is `provider.fallbackModel ?? originalModelId`.
+   * - Then `provider.modelFallbackChain` is appended in order, with duplicates removed (so a
+   *   chain that mentions the primary model again is collapsed).
+   */
+  buildModelChain(provider: Provider, originalModelId: string, isPrimary: boolean): string[] {
+    const primary = isPrimary ? originalModelId : (provider.fallbackModel ?? originalModelId)
+    const out: string[] = [primary]
+    for (const m of provider.modelFallbackChain ?? []) {
+      if (m && !out.includes(m)) out.push(m)
+    }
+    return out
+  },
+
+  /**
+   * Main entrypoint. Walks `chain` until either `fn` resolves or every provider/model/key has
+   * been exhausted (or a non-fallback error is encountered, which is rethrown).
+   *
+   * Layer 2 semantics:
+   *   provider iteration → model iteration (primary then `modelFallbackChain`) → key rotation.
+   *
+   *   - 429 exhausts keys on the current model, then triggers降級 to the next model in chain.
+   *   - 401/403 cools the offending key but does NOT enable model降級 — once keys exhaust we
+   *     skip directly to the next provider.
+   *   - 5xx skips the rest of the current provider entirely (no further key rotation, no
+   *     model降級) and jumps to the next provider.
+   *   - Other 4xx (e.g. 400) is rethrown immediately.
+   *
+   * @param chain Already-sorted provider list. chain[0] is treated as the "primary" provider.
    * @param originalModelId Model id (without provider prefix) the user requested.
    * @param fn Callback that performs the actual upstream call.
    *
@@ -193,110 +227,145 @@ export const ProviderFallbackService = {
     const attempts: AttemptRecord[] = []
     let lastError: Error | null = null
 
-    for (let providerIdx = 0; providerIdx < orderedChain.length; providerIdx++) {
-      const provider = orderedChain[providerIdx]
-      // The first entry of the *originally requested* chain uses the user's model id; any other
-      // provider falls back to its configured fallbackModel (when set), else originalModelId.
-      // Identifying "primary": the first entry in the un-reordered chain.
-      const isPrimary = chain[0] && chain[0].id === provider.id
-      const modelOnThisProvider = isPrimary ? originalModelId : (provider.fallbackModel ?? originalModelId)
+    for (const provider of orderedChain) {
+      const isPrimary = !!chain[0] && chain[0].id === provider.id
+      const modelChain = this.buildModelChain(provider, originalModelId, isPrimary)
 
-      const rotator = new KeyRotator(provider.id, provider.apiKey)
+      // Sticky-first: only applies to the primary model of the provider that sticky points at.
+      // We try the sticky key once before the regular rotator pass on modelChain[0]. If it
+      // succeeds we return immediately; if it fails we clear sticky, classify, and let the
+      // rest of the loop handle it (5xx jumps providers; rate-limit/forbidden/auth tries the
+      // remaining keys via the rotator).
+      let stickyHandled = false
+      let stickyKey: string | null = null
 
-      // If we have a sticky entry that points to this provider, prefer the sticky key first.
-      // We do this by checking the rotator's first usable key — if it differs from sticky.key
-      // and the sticky.key is still configured, just call fn directly with sticky.key first.
-      let stickyKeyTried = false
-      if (sticky && sticky.providerId === provider.id && provider.apiKey?.includes(sticky.key)) {
-        const stickyKey = sticky.key
-        try {
-          const value = await fn({
-            provider,
-            modelId: modelOnThisProvider,
-            apiKey: stickyKey,
-            attemptIndex: attempts.length
-          })
-          rotator.markSuccess(stickyKey)
-          this.setSticky(originalModelId, provider.id, stickyKey)
-          attempts.push({ providerId: provider.id, keyHint: keyHint(stickyKey) })
-          return {
-            ok: true,
-            value,
-            attempts,
-            finalProviderId: provider.id,
-            finalKey: stickyKey
+      let providerSkippedByServerError = false
+
+      for (let mi = 0; mi < modelChain.length; mi++) {
+        const model = modelChain[mi]
+        const rotator = new KeyRotator(provider.id, model, provider.apiKey)
+        // Track whether every failure on this model was a 429. Only then do we降級 to the
+        // next model in chain. Any 401/403 sets this false (key issue won't be helped by
+        // changing model).
+        let modelExhaustedByRateLimit = true
+
+        // Sticky path — only on the very first model of the provider where sticky points.
+        if (
+          mi === 0 &&
+          !stickyHandled &&
+          sticky &&
+          sticky.providerId === provider.id &&
+          provider.apiKey?.includes(sticky.key)
+        ) {
+          stickyHandled = true
+          stickyKey = sticky.key
+          try {
+            const value = await fn({
+              provider,
+              modelId: model,
+              apiKey: stickyKey,
+              attemptIndex: attempts.length
+            })
+            rotator.markSuccess(stickyKey)
+            this.setSticky(originalModelId, provider.id, stickyKey)
+            attempts.push({ providerId: provider.id, keyHint: keyHint(stickyKey) })
+            return {
+              ok: true,
+              value,
+              attempts,
+              finalProviderId: provider.id,
+              finalKey: stickyKey
+            }
+          } catch (err) {
+            const classification = this.classifyError(err)
+            attempts.push({
+              providerId: provider.id,
+              keyHint: keyHint(stickyKey),
+              error: err instanceof Error ? err.message : String(err)
+            })
+            this.clearSticky(originalModelId)
+            lastError = err instanceof Error ? err : new Error(String(err))
+
+            if (classification.kind === 'other') {
+              throw err
+            }
+            if (classification.kind === 'server') {
+              providerSkippedByServerError = true
+              break // out of model loop
+            }
+            const reason = REASON_FOR_KIND[classification.kind]
+            if (reason) rotator.markFailed(stickyKey, reason)
+            if (classification.kind !== 'rate_limit') modelExhaustedByRateLimit = false
+            // Advance the rotator past sticky key so the while loop below doesn't retry it.
+            while (rotator.getCurrent() === stickyKey) rotator.next()
           }
-        } catch (err) {
-          stickyKeyTried = true
-          const classification = this.classifyError(err)
-          attempts.push({
-            providerId: provider.id,
-            keyHint: keyHint(stickyKey),
-            error: err instanceof Error ? err.message : String(err)
-          })
-          // Sticky key failed — clear sticky entry and continue with the rotator chain.
-          this.clearSticky(originalModelId)
-          if (classification.kind === 'other') {
-            // Non-fallback error: rethrow.
-            throw err
+        }
+
+        while (!rotator.isExhausted()) {
+          const key = rotator.getCurrent()
+          if (key === null) break
+          // Skip the sticky key if it was already attempted in the sticky path above.
+          if (stickyKey !== null && key === stickyKey) {
+            rotator.next()
+            continue
           }
-          const reason = REASON_FOR_KIND[classification.kind]
-          if (reason) rotator.markFailed(stickyKey, reason)
-          // Advance the rotator past the sticky key so we don't double-try it.
-          while (rotator.getCurrent() === stickyKey) {
+
+          try {
+            const value = await fn({
+              provider,
+              modelId: model,
+              apiKey: key,
+              attemptIndex: attempts.length
+            })
+            if (key) rotator.markSuccess(key)
+            this.setSticky(originalModelId, provider.id, key)
+            attempts.push({ providerId: provider.id, keyHint: keyHint(key) })
+            return {
+              ok: true,
+              value,
+              attempts,
+              finalProviderId: provider.id,
+              finalKey: key
+            }
+          } catch (err) {
+            const classification = this.classifyError(err)
+            attempts.push({
+              providerId: provider.id,
+              keyHint: keyHint(key),
+              error: err instanceof Error ? err.message : String(err)
+            })
+            lastError = err instanceof Error ? err : new Error(String(err))
+
+            if (classification.kind === 'other') {
+              logger.debug('Non-fallback error encountered, aborting chain', {
+                providerId: provider.id,
+                modelId: model,
+                status: classification.status,
+                message: lastError.message
+              })
+              throw err
+            }
+
+            if (classification.kind === 'server') {
+              // 5xx — abandon this provider entirely.
+              providerSkippedByServerError = true
+              break // inner while
+            }
+
+            const reason = REASON_FOR_KIND[classification.kind]
+            if (reason && key) rotator.markFailed(key, reason)
+            if (classification.kind !== 'rate_limit') modelExhaustedByRateLimit = false
             rotator.next()
           }
-          lastError = err instanceof Error ? err : new Error(String(err))
         }
+
+        if (providerSkippedByServerError) break // out of model loop
+        // Model exhausted. Only continue to the next model if the cause was *purely* 429.
+        if (!modelExhaustedByRateLimit) break
+        // else: rate-limit caused the exhaustion, try next model in chain.
       }
 
-      while (!rotator.isExhausted()) {
-        const key = rotator.getCurrent()
-        if (key === null) break
-        // Avoid re-trying the sticky key in this rotator pass.
-        if (stickyKeyTried && sticky && key === sticky.key) {
-          rotator.next()
-          continue
-        }
-
-        try {
-          const value = await fn({ provider, modelId: modelOnThisProvider, apiKey: key, attemptIndex: attempts.length })
-          if (key) rotator.markSuccess(key)
-          this.setSticky(originalModelId, provider.id, key)
-          attempts.push({ providerId: provider.id, keyHint: keyHint(key) })
-          return {
-            ok: true,
-            value,
-            attempts,
-            finalProviderId: provider.id,
-            finalKey: key
-          }
-        } catch (err) {
-          const classification = this.classifyError(err)
-          attempts.push({
-            providerId: provider.id,
-            keyHint: keyHint(key),
-            error: err instanceof Error ? err.message : String(err)
-          })
-          lastError = err instanceof Error ? err : new Error(String(err))
-
-          if (classification.kind === 'other') {
-            // Not a fallback-trigger error — abort the chain.
-            logger.debug('Non-fallback error encountered, aborting chain', {
-              providerId: provider.id,
-              status: classification.status,
-              message: lastError.message
-            })
-            throw err
-          }
-
-          const reason = REASON_FOR_KIND[classification.kind]
-          if (reason && key) rotator.markFailed(key, reason)
-          rotator.next()
-        }
-      }
-
-      // Provider exhausted; clear sticky if it pointed here.
+      // Provider exhausted (or skipped). Clear sticky if it pointed here.
       const currentSticky = this.getSticky(originalModelId)
       if (currentSticky && currentSticky.providerId === provider.id) {
         this.clearSticky(originalModelId)

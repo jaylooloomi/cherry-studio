@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetKeyRotatorState } from '../key-rotator'
 import { ProviderFallbackService } from '../provider-fallback'
 
-const makeProvider = (id: string, apiKey: string, fallbackModel?: string): Provider =>
+const makeProvider = (
+  id: string,
+  apiKey: string,
+  fallbackModel?: string,
+  modelFallbackChain?: string[]
+): Provider =>
   ({
     id,
     name: id,
@@ -13,7 +18,8 @@ const makeProvider = (id: string, apiKey: string, fallbackModel?: string): Provi
     apiHost: `https://${id}.test`,
     models: [],
     enabled: true,
-    fallbackModel
+    fallbackModel,
+    modelFallbackChain
   }) as Provider
 
 beforeEach(() => {
@@ -175,7 +181,7 @@ describe('ProviderFallbackService.execute', () => {
 
   it('skips a provider that has no usable keys (all cooled down)', async () => {
     // Pre-cool down both keys of provider 'a' before starting
-    const r1 = new (await import('../key-rotator')).KeyRotator('a', 'k1,k2')
+    const r1 = new (await import('../key-rotator')).KeyRotator('a', 'gpt-4o', 'k1,k2')
     r1.markFailed('k1', (await import('../key-rotator')).KeyCooldownReason.RateLimit)
     r1.markFailed('k2', (await import('../key-rotator')).KeyCooldownReason.RateLimit)
 
@@ -272,5 +278,188 @@ describe('ProviderFallbackService sticky cache', () => {
     fn.mockClear()
     await ProviderFallbackService.execute([makeProvider('c', 'kc')], 'gpt-4o', fn)
     expect(fn.mock.calls[0][0].provider.id).toBe('c')
+  })
+})
+
+describe('ProviderFallbackService.execute — Layer 2 model fallback chain', () => {
+  it('rotates ALL keys on requested model BEFORE降級 model', async () => {
+    const calls: Array<{ p: string; m: string; k: string }> = []
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      calls.push({ p: ctx.provider.id, m: ctx.modelId, k: ctx.apiKey })
+      if (ctx.modelId === 'gpt-4o') {
+        const e: any = new Error('rate')
+        e.status = 429
+        throw e
+      }
+      return 'OK'
+    })
+    const provider = makeProvider('a', 'k1,k2,k3', undefined, ['gpt-4o-mini', 'gpt-3.5'])
+    const r = await ProviderFallbackService.execute([provider], 'gpt-4o', fn)
+    expect(r.ok).toBe(true)
+    expect(calls).toEqual([
+      { p: 'a', m: 'gpt-4o', k: 'k1' },
+      { p: 'a', m: 'gpt-4o', k: 'k2' },
+      { p: 'a', m: 'gpt-4o', k: 'k3' },
+      { p: 'a', m: 'gpt-4o-mini', k: 'k1' } // 全部 key 耗盡才降 model
+    ])
+  })
+
+  it('walks the entire model chain on the same provider when all keys 429 each model', async () => {
+    const calls: Array<{ m: string; k: string }> = []
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      calls.push({ m: ctx.modelId, k: ctx.apiKey })
+      if (ctx.modelId !== 'gpt-3.5') {
+        const e: any = new Error('rate')
+        e.status = 429
+        throw e
+      }
+      return 'OK'
+    })
+    const provider = makeProvider('a', 'k1,k2', undefined, ['gpt-4o-mini', 'gpt-3.5'])
+    const r = await ProviderFallbackService.execute([provider], 'gpt-4o', fn)
+    expect(r.ok).toBe(true)
+    expect(calls).toEqual([
+      { m: 'gpt-4o', k: 'k1' },
+      { m: 'gpt-4o', k: 'k2' },
+      { m: 'gpt-4o-mini', k: 'k1' },
+      { m: 'gpt-4o-mini', k: 'k2' },
+      { m: 'gpt-3.5', k: 'k1' }
+    ])
+  })
+
+  it('does NOT降級 model when failure was 403 (key issue, not model issue)', async () => {
+    const calls: Array<{ p: string; m: string }> = []
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      calls.push({ p: ctx.provider.id, m: ctx.modelId })
+      const e: any = new Error('forbidden')
+      e.status = 403
+      throw e
+    })
+    const a = makeProvider('a', 'k1', undefined, ['gpt-4o-mini'])
+    const b = makeProvider('b', 'kb')
+    const r = await ProviderFallbackService.execute([a, b], 'gpt-4o', fn)
+    expect(r.ok).toBe(false)
+    // 'a' 上只應該嘗試 gpt-4o（403 不觸發 model 降級），然後直接到 'b'
+    const aCalls = calls.filter((c) => c.p === 'a')
+    expect(aCalls.every((c) => c.m === 'gpt-4o')).toBe(true)
+  })
+
+  it('does NOT降級 model when failure was 401 (auth)', async () => {
+    const calls: Array<{ p: string; m: string }> = []
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      calls.push({ p: ctx.provider.id, m: ctx.modelId })
+      const e: any = new Error('unauth')
+      e.status = 401
+      throw e
+    })
+    const a = makeProvider('a', 'k1', undefined, ['gpt-4o-mini'])
+    const r = await ProviderFallbackService.execute([a], 'gpt-4o', fn)
+    expect(r.ok).toBe(false)
+    expect(calls.every((c) => c.m === 'gpt-4o')).toBe(true)
+  })
+
+  it('5xx skips the rest of provider entirely (no key rotation, no model降級)', async () => {
+    const calls: Array<{ p: string; m: string; k: string }> = []
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      calls.push({ p: ctx.provider.id, m: ctx.modelId, k: ctx.apiKey })
+      if (ctx.provider.id === 'a') {
+        const e: any = new Error('upstream')
+        e.status = 502
+        throw e
+      }
+      return 'OK'
+    })
+    const a = makeProvider('a', 'k1,k2', undefined, ['gpt-4o-mini'])
+    const b = makeProvider('b', 'kb')
+    const r = await ProviderFallbackService.execute([a, b], 'gpt-4o', fn)
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.finalProviderId).toBe('b')
+    const aCalls = calls.filter((c) => c.p === 'a')
+    expect(aCalls).toHaveLength(1) // 5xx 後直接跳，沒輪 key 沒降 model
+  })
+
+  it('uses fallbackModel as primary on second provider, then chains its modelFallbackChain', async () => {
+    const calls: Array<{ p: string; m: string }> = []
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      calls.push({ p: ctx.provider.id, m: ctx.modelId })
+      if (ctx.provider.id === 'a') {
+        const e: any = new Error('rate')
+        e.status = 429
+        throw e
+      }
+      if (ctx.provider.id === 'b' && ctx.modelId === 'claude-sonnet-4') {
+        const e: any = new Error('rate')
+        e.status = 429
+        throw e
+      }
+      return 'OK'
+    })
+    const a = makeProvider('a', 'k1', undefined, undefined)
+    const b = makeProvider('b', 'kb', 'claude-sonnet-4', ['claude-haiku'])
+    const r = await ProviderFallbackService.execute([a, b], 'gpt-4o', fn)
+    expect(r.ok).toBe(true)
+    expect(calls.map((c) => `${c.p}:${c.m}`)).toEqual([
+      'a:gpt-4o', // a 用原 model
+      'b:claude-sonnet-4', // b 的 fallbackModel 為 primary
+      'b:claude-haiku' // b 的 modelFallbackChain
+    ])
+  })
+
+  it('dedupes when fallbackModel == originalModelId', async () => {
+    const calls: Array<{ p: string; m: string }> = []
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      calls.push({ p: ctx.provider.id, m: ctx.modelId })
+      if (ctx.provider.id === 'a') {
+        const e: any = new Error('rate')
+        e.status = 429
+        throw e
+      }
+      return 'OK'
+    })
+    // b's fallbackModel 跟 originalModelId 相同 — 不該重複嘗試
+    const a = makeProvider('a', 'k1')
+    const b = makeProvider('b', 'kb', 'gpt-4o', ['gpt-4o', 'gpt-4o-mini']) // 也含重複
+    const r = await ProviderFallbackService.execute([a, b], 'gpt-4o', fn)
+    expect(r.ok).toBe(true)
+    const bCalls = calls.filter((c) => c.p === 'b')
+    expect(bCalls).toHaveLength(1) // 重複的 gpt-4o 只試一次就成功
+    expect(bCalls[0].m).toBe('gpt-4o')
+  })
+
+  it('dedupes within modelFallbackChain itself', async () => {
+    const calls: string[] = []
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      calls.push(ctx.modelId)
+      const e: any = new Error('rate')
+      e.status = 429
+      throw e
+    })
+    const provider = makeProvider('a', 'k1', undefined, ['gpt-4o-mini', 'gpt-4o-mini', 'gpt-3.5'])
+    await ProviderFallbackService.execute([provider], 'gpt-4o', fn)
+    // 不該嘗試 gpt-4o-mini 兩次
+    expect(calls).toEqual(['gpt-4o', 'gpt-4o-mini', 'gpt-3.5'])
+  })
+
+  it('降級 model resets key cooldown scope (cooldown is per-(provider, model, key))', async () => {
+    // gpt-4o + k1 限流後，降到 gpt-4o-mini 時 k1 應該還是可用的（cooldown 不跨 model）
+    const calls: Array<{ m: string; k: string }> = []
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      calls.push({ m: ctx.modelId, k: ctx.apiKey })
+      if (ctx.modelId === 'gpt-4o') {
+        const e: any = new Error('rate')
+        e.status = 429
+        throw e
+      }
+      return 'OK'
+    })
+    const provider = makeProvider('a', 'k1,k2', undefined, ['gpt-4o-mini'])
+    const r = await ProviderFallbackService.execute([provider], 'gpt-4o', fn)
+    expect(r.ok).toBe(true)
+    // gpt-4o-mini 應該從 k1 開始（gpt-4o 的 k1 cooldown 不影響 gpt-4o-mini）
+    expect(calls).toEqual([
+      { m: 'gpt-4o', k: 'k1' },
+      { m: 'gpt-4o', k: 'k2' },
+      { m: 'gpt-4o-mini', k: 'k1' } // k1 在 gpt-4o-mini scope 下沒被 cooled
+    ])
   })
 })
