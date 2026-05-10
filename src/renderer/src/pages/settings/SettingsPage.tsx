@@ -15,6 +15,7 @@ import {
   Package,
   PictureInPicture2,
   Radio,
+  RefreshCw,
   Search,
   Server,
   Settings2,
@@ -69,6 +70,12 @@ const SettingsPage: FC = () => {
             <MenuItem className={isRoute('/settings/model')}>
               <Package size={18} />
               {t('settings.model')}
+            </MenuItem>
+          </MenuItemLink>
+          <MenuItemLink to="/settings/fallback">
+            <MenuItem className={isRoute('/settings/fallback')}>
+              <RefreshCw size={18} />
+              {t('settings.provider.fallback.title')}
             </MenuItem>
           </MenuItemLink>
           <Divider />
@@ -175,7 +182,7 @@ const SettingsPage: FC = () => {
         <SettingContent>
           <Routes>
             <Route path="provider" element={<ProviderList />} />
-            <Route path="provider/fallback" element={<FallbackSettings />} />
+            <Route path="fallback" element={<FallbackSettings />} />
             <Route path="model" element={<ModelSettings />} />
             <Route path="websearch/*" element={<WebSearchSettings />} />
             <Route path="api-server" element={<ApiServerSettings />} />
