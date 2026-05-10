@@ -6,8 +6,7 @@ import { buildClaudeCodeSystemMessage, getSdkClient } from '@shared/anthropic'
 import type { Provider } from '@types'
 import type { Response } from 'express'
 
-import { getFallbackChain } from '../utils'
-import type { FallbackResult } from './provider-fallback'
+import type { ExecuteMode, FallbackResult } from './provider-fallback'
 import { ProviderFallbackService } from './provider-fallback'
 
 const logger = loggerService.withContext('MessagesService')
@@ -316,37 +315,47 @@ export class MessagesService {
    * Fallback-aware non-streaming entrypoint. Used by the generic `/v1/messages` route only
    * — provider-specific routes (`/:provider/v1/messages`) bypass this because the user has
    * explicitly named their provider and shouldn't be silently rerouted.
+   *
+   * Caller pre-builds the chain (either from `getFallbackChain(providerId)` for normal mode
+   * or `getAutoChain('anthropic')` for auto mode) and passes the matching `mode` /
+   * `stickyKey` so this method stays mode-agnostic.
    */
   async processMessageWithFallback(options: {
-    requestedProvider: Provider
+    chain: Provider[]
+    stickyKey: string
+    mode: ExecuteMode
     request: MessageCreateParams
-    modelId: string
     extraHeaders?: Record<string, string | string[]>
   }): Promise<FallbackResult<Message>> {
-    const { requestedProvider, request, modelId, extraHeaders } = options
-    const chain = await getFallbackChain(requestedProvider.id)
+    const { chain, stickyKey, mode, request, extraHeaders } = options
 
     logger.debug('Resolved fallback chain (anthropic /v1/messages)', {
-      primary: requestedProvider.id,
+      mode,
+      stickyKey,
       chain: chain.map((p) => p.id)
     })
 
-    return ProviderFallbackService.execute(chain, modelId, async (ctx) => {
-      const client = await this.getClientWithKey(ctx.provider, ctx.apiKey, extraHeaders)
-      const anthropicRequest = this.createAnthropicRequest(request, ctx.provider, ctx.modelId)
-      logger.debug('Sending anthropic message request', {
-        provider: ctx.provider.id,
-        model: ctx.modelId,
-        attempt: ctx.attemptIndex
-      })
-      // Anthropic SDK throws APIError on 4xx/5xx — perfect for fallback classification.
-      // Cast to non-streaming variant; the request shape is constrained by createAnthropicRequest.
-      const response = (await client.messages.create({
-        ...anthropicRequest,
-        stream: false
-      } as MessageCreateParams)) as Message
-      return response
-    })
+    return ProviderFallbackService.execute(
+      chain,
+      stickyKey,
+      async (ctx) => {
+        const client = await this.getClientWithKey(ctx.provider, ctx.apiKey, extraHeaders)
+        const anthropicRequest = this.createAnthropicRequest(request, ctx.provider, ctx.modelId)
+        logger.debug('Sending anthropic message request', {
+          provider: ctx.provider.id,
+          model: ctx.modelId,
+          attempt: ctx.attemptIndex
+        })
+        // Anthropic SDK throws APIError on 4xx/5xx — perfect for fallback classification.
+        // Cast to non-streaming variant; the request shape is constrained by createAnthropicRequest.
+        const response = (await client.messages.create({
+          ...anthropicRequest,
+          stream: false
+        } as MessageCreateParams)) as Message
+        return response
+      },
+      { mode }
+    )
   }
 
   async processMessage(options: ProcessMessageOptions): Promise<ProcessMessageResult> {

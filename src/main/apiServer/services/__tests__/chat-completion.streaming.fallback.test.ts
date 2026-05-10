@@ -35,7 +35,9 @@ vi.mock('@main/services/ReduxService', () => ({
 vi.mock('../../utils', () => ({
   validateModelId: mocks.validateModelId,
   getFallbackChain: mocks.getFallbackChain,
-  getAvailableProviders: mocks.getAvailableProviders
+  getAvailableProviders: mocks.getAvailableProviders,
+  isAutoModel: (m: unknown) => typeof m === 'string' && (m === 'auto' || m === 'random'),
+  getAutoChain: vi.fn().mockResolvedValue([])
 }))
 
 // Imports AFTER mocks

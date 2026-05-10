@@ -5,7 +5,7 @@ import type { Request, Response } from 'express'
 import express from 'express'
 
 import { messagesService } from '../services/messages'
-import { getProviderById, validateModelId } from '../utils'
+import { getAutoChain, getFallbackChain, getProviderById, isAutoModel, validateModelId } from '../utils'
 
 const logger = loggerService.withContext('ApiServerMessagesRoutes')
 
@@ -72,10 +72,12 @@ async function handleMessageProcessing({
     // streaming fallback for Anthropic would duplicate the OpenAI work — we leave it out
     // of the initial cut and document this in PROGRESS.md.
     if (enableFallback && !request.stream) {
+      const chain = await getFallbackChain(provider.id)
       const fallbackResult = await messagesService.processMessageWithFallback({
-        requestedProvider: provider,
+        chain,
+        stickyKey: modelId ?? request.model,
+        mode: 'normal',
         request,
-        modelId: modelId ?? request.model,
         extraHeaders
       })
       if (!fallbackResult.ok) {
@@ -239,7 +241,52 @@ router.post('/', async (req: Request, res: Response) => {
   try {
     const request: MessageCreateParams = req.body
 
-    // Validate model ID and get provider
+    // Auto mode: client sent "auto" / "random" — pick from anthropic providers by priority.
+    // Bypasses provider:model parsing and `handleMessageProcessing` (which expects a single
+    // provider). We only support non-streaming auto for now (matches existing Anthropic
+    // streaming-fallback omission).
+    if (isAutoModel(request.model)) {
+      if (request.stream) {
+        return res.status(400).json({
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message: 'Auto/random model is not supported with stream=true on /v1/messages yet.'
+          }
+        })
+      }
+      const chain = await getAutoChain('anthropic')
+      if (chain.length === 0) {
+        return res.status(400).json({
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message: 'No Anthropic-compatible providers configured for auto mode'
+          }
+        })
+      }
+      const validation = messagesService.validateRequest(request)
+      if (!validation.isValid) {
+        return res.status(400).json({
+          type: 'error',
+          error: { type: 'invalid_request_error', message: validation.errors.join('; ') }
+        })
+      }
+      const extraHeaders = messagesService.prepareHeaders(req.headers)
+      const fallbackResult = await messagesService.processMessageWithFallback({
+        chain,
+        stickyKey: '__auto__:anthropic',
+        mode: 'auto',
+        request,
+        extraHeaders
+      })
+      if (!fallbackResult.ok) {
+        throw fallbackResult.lastError
+      }
+      return res.json(fallbackResult.value)
+    }
+
+    // Normal mode: validate `provider:modelId` and run with fallback chain
     const modelValidation = await validateModelId(request.model)
     if (!modelValidation.valid) {
       const error = modelValidation.error!

@@ -78,6 +78,22 @@ export type FallbackResult<T> = FallbackSuccess<T> | FallbackFailure
 
 export type ExecuteFn<T> = (ctx: FallbackAttemptContext) => Promise<T>
 
+/**
+ * Execution mode.
+ *  - 'normal' (default): chain[0] is the user-named "primary" provider and uses
+ *    `originalModelId`; subsequent providers use their `fallbackModel` if set, else
+ *    `originalModelId`. Used when the client sends e.g. `provider:model`.
+ *  - 'auto': the client did NOT name a provider/model (sent the `auto` / `random`
+ *    sentinel). EVERY provider in the chain uses its own `fallbackModel ?? models[0].id`
+ *    as the starting model. Providers with neither are skipped. `originalModelId` here
+ *    is just the sticky-cache key (e.g. `__auto__:openai`).
+ */
+export type ExecuteMode = 'normal' | 'auto'
+
+export interface ExecuteOptions {
+  mode?: ExecuteMode
+}
+
 export type ErrorKind = 'rate_limit' | 'forbidden' | 'auth' | 'server' | 'other'
 
 export interface ErrorClassification {
@@ -181,14 +197,29 @@ export const ProviderFallbackService = {
   /**
    * Build the ordered list of model ids to try on a single provider.
    *
-   * - For the *primary* provider (chain[0] of the un-reordered chain), the first model is the
-   *   user's `originalModelId`.
-   * - For every other provider, the first model is `provider.fallbackModel ?? originalModelId`.
-   * - Then `provider.modelFallbackChain` is appended in order, with duplicates removed (so a
-   *   chain that mentions the primary model again is collapsed).
+   * Normal mode:
+   *  - For the *primary* provider (chain[0]), the first model is `originalModelId`.
+   *  - For every other provider, the first model is `provider.fallbackModel ?? originalModelId`.
+   *  - Then `provider.modelFallbackChain` is appended (deduped).
+   *
+   * Auto mode:
+   *  - Every provider — including chain[0] — uses `provider.fallbackModel ?? models[0]?.id`.
+   *  - If the provider has neither, returns an empty array (caller should skip the provider).
+   *  - Then `provider.modelFallbackChain` is appended (deduped).
    */
-  buildModelChain(provider: Provider, originalModelId: string, isPrimary: boolean): string[] {
-    const primary = isPrimary ? originalModelId : (provider.fallbackModel ?? originalModelId)
+  buildModelChain(
+    provider: Provider,
+    originalModelId: string,
+    isPrimary: boolean,
+    mode: ExecuteMode = 'normal'
+  ): string[] {
+    let primary: string | undefined
+    if (mode === 'auto') {
+      primary = provider.fallbackModel ?? provider.models?.[0]?.id
+    } else {
+      primary = isPrimary ? originalModelId : (provider.fallbackModel ?? originalModelId)
+    }
+    if (!primary) return []
     const out: string[] = [primary]
     for (const m of provider.modelFallbackChain ?? []) {
       if (m && !out.includes(m)) out.push(m)
@@ -216,7 +247,14 @@ export const ProviderFallbackService = {
    *
    * @throws The original error if it's not classified as fallback-worthy (e.g. 400 bad request).
    */
-  async execute<T>(chain: Provider[], originalModelId: string, fn: ExecuteFn<T>): Promise<FallbackResult<T>> {
+  async execute<T>(
+    chain: Provider[],
+    originalModelId: string,
+    fn: ExecuteFn<T>,
+    options?: ExecuteOptions
+  ): Promise<FallbackResult<T>> {
+    const mode: ExecuteMode = options?.mode ?? 'normal'
+
     if (!chain || chain.length === 0) {
       return {
         ok: false,
@@ -233,7 +271,12 @@ export const ProviderFallbackService = {
 
     for (const provider of orderedChain) {
       const isPrimary = !!chain[0] && chain[0].id === provider.id
-      const modelChain = this.buildModelChain(provider, originalModelId, isPrimary)
+      const modelChain = this.buildModelChain(provider, originalModelId, isPrimary, mode)
+      // In auto mode (or any mode where the provider has no usable model) skip this provider.
+      if (modelChain.length === 0) {
+        logger.debug('Skipping provider with no usable model', { providerId: provider.id, mode })
+        continue
+      }
 
       // Sticky-first: only applies to the primary model of the provider that sticky points at.
       // We try the sticky key once before the regular rotator pass on modelChain[0]. If it

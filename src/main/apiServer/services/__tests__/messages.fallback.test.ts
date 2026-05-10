@@ -53,7 +53,9 @@ vi.mock('../../utils', () => ({
   validateModelId: mocks.validateModelId,
   getProviderById: mocks.getProviderById,
   getFallbackChain: mocks.getFallbackChain,
-  getAvailableProviders: vi.fn()
+  getAvailableProviders: vi.fn(),
+  isAutoModel: (m: unknown) => typeof m === 'string' && (m === 'auto' || m === 'random'),
+  getAutoChain: vi.fn().mockResolvedValue([])
 }))
 
 // Imports AFTER mocks
@@ -103,13 +105,14 @@ describe('messagesService.processMessageWithFallback (non-streaming)', () => {
 
     const { messagesService } = await import('../messages')
     const result = await messagesService.processMessageWithFallback({
-      requestedProvider: a,
+      chain: [a, b],
+      stickyKey: 'claude-3-5',
+      mode: 'normal',
       request: {
         model: 'claude-3-5',
         max_tokens: 100,
         messages: [{ role: 'user', content: 'hi' }]
       } as any,
-      modelId: 'claude-3-5',
       extraHeaders: {}
     })
 
@@ -135,13 +138,14 @@ describe('messagesService.processMessageWithFallback (non-streaming)', () => {
 
     const { messagesService } = await import('../messages')
     await messagesService.processMessageWithFallback({
-      requestedProvider: a,
+      chain: [a, b],
+      stickyKey: 'claude-3-5',
+      mode: 'normal',
       request: {
         model: 'claude-3-5',
         max_tokens: 100,
         messages: [{ role: 'user', content: 'hi' }]
       } as any,
-      modelId: 'claude-3-5',
       extraHeaders: {}
     })
 
@@ -167,13 +171,14 @@ describe('messagesService.processMessageWithFallback (non-streaming)', () => {
 
     const { messagesService } = await import('../messages')
     const result = await messagesService.processMessageWithFallback({
-      requestedProvider: a,
+      chain: [a, b],
+      stickyKey: 'claude-3-5',
+      mode: 'normal',
       request: {
         model: 'claude-3-5',
         max_tokens: 100,
         messages: [{ role: 'user', content: 'hi' }]
       } as any,
-      modelId: 'claude-3-5',
       extraHeaders: {}
     })
 
@@ -186,6 +191,41 @@ describe('messagesService.processMessageWithFallback (non-streaming)', () => {
     expect(mocks.messagesCreate).toHaveBeenCalledTimes(2)
     expect(mocks.messagesCreate.mock.calls[0][0].model).toBe('claude-3-5')
     expect(mocks.messagesCreate.mock.calls[1][0].model).toBe('claude-haiku')
+  })
+
+  it("auto mode: walks chain using each provider's own fallbackModel", async () => {
+    const a = makeProvider('a', 'k1', 'claude-haiku-a')
+    const b = makeProvider('b', 'kb', 'claude-haiku-b')
+
+    mocks.messagesCreate.mockImplementation(async (req: any) => {
+      // 'a' rate limits, 'b' succeeds
+      const lastClient = mocks.getSdkClient.mock.results.slice(-1)[0]?.value
+      if (lastClient?.__pid === 'a') {
+        throw new mocks.APIError(429, 'rate limit')
+      }
+      return { id: 'msg_b', model: req.model }
+    })
+
+    const { messagesService } = await import('../messages')
+    const result = await messagesService.processMessageWithFallback({
+      chain: [a, b],
+      stickyKey: '__auto__:anthropic',
+      mode: 'auto',
+      request: {
+        model: 'auto',
+        max_tokens: 100,
+        messages: [{ role: 'user', content: 'hi' }]
+      } as any,
+      extraHeaders: {}
+    })
+
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.finalProviderId).toBe('b')
+      expect(result.finalModel).toBe('claude-haiku-b') // b 的 fallbackModel
+    }
+    expect(mocks.messagesCreate.mock.calls[0][0].model).toBe('claude-haiku-a')
+    expect(mocks.messagesCreate.mock.calls[1][0].model).toBe('claude-haiku-b')
   })
 
   it('400 → does not fallback', async () => {
@@ -201,13 +241,14 @@ describe('messagesService.processMessageWithFallback (non-streaming)', () => {
     const { messagesService } = await import('../messages')
     await expect(
       messagesService.processMessageWithFallback({
-        requestedProvider: a,
+        chain: [a, b],
+        stickyKey: 'claude-3-5',
+        mode: 'normal',
         request: {
           model: 'claude-3-5',
           max_tokens: 100,
           messages: [{ role: 'user', content: 'hi' }]
         } as any,
-        modelId: 'claude-3-5',
         extraHeaders: {}
       })
     ).rejects.toThrow(/bad request/)

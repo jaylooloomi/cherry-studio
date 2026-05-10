@@ -22,6 +22,36 @@ export function invalidateProvidersCache(): void {
   logger.debug('Providers cache invalidated')
 }
 
+/**
+ * Sentinel values the API server treats as "auto-pick the provider/model".
+ * Clients send `model: "auto"` (or `"random"`) when they don't want to name a
+ * specific provider — the server walks the fallback chain by priority instead.
+ */
+export const AUTO_MODEL_SENTINELS = ['auto', 'random'] as const
+
+export function isAutoModel(model: unknown): boolean {
+  if (typeof model !== 'string') return false
+  const lower = model.trim().toLowerCase()
+  return (AUTO_MODEL_SENTINELS as readonly string[]).includes(lower)
+}
+
+/**
+ * Returns the full ordered fallback chain for auto mode (when the client did NOT
+ * name a provider). Filters by `type` (so the OpenAI chat-completion path only
+ * gets openai-compatible providers) and by `enabled !== false` and
+ * `fallbackEnabled !== false`. Sort key is `fallbackPriority` ascending; providers
+ * without one fall back to their array index.
+ */
+export async function getAutoChain(type: ProviderType): Promise<Provider[]> {
+  const all = await getAvailableProviders()
+  return all
+    .filter((p) => p.type === type)
+    .map((p, idx) => ({ p, prio: p.fallbackPriority ?? idx }))
+    .filter(({ p }) => p.enabled !== false && p.fallbackEnabled !== false)
+    .sort((a, b) => a.prio - b.prio)
+    .map(({ p }) => p)
+}
+
 export async function getAvailableProviders(): Promise<Provider[]> {
   try {
     // Try to get from cache first (faster)

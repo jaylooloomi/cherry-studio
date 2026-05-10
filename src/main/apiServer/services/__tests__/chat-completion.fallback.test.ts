@@ -40,7 +40,11 @@ vi.mock('../../utils', async () => {
   return {
     validateModelId: mocks.validateModelId,
     getFallbackChain: mocks.getFallbackChain,
-    getAvailableProviders: mocks.getAvailableProviders
+    getAvailableProviders: mocks.getAvailableProviders,
+    // Auto-mode helpers (the existing tests use normal mode, so isAutoModel always returns false
+    // and getAutoChain is never reached — but the symbols must exist for the import to succeed).
+    isAutoModel: (m: unknown) => typeof m === 'string' && (m === 'auto' || m === 'random'),
+    getAutoChain: vi.fn().mockResolvedValue([])
   }
 })
 

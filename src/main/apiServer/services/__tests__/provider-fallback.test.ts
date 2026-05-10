@@ -435,6 +435,70 @@ describe('ProviderFallbackService.execute — Layer 2 model fallback chain', () 
     expect(calls).toEqual(['gpt-4o', 'gpt-4o-mini', 'gpt-3.5'])
   })
 
+  it('auto mode: every provider uses its own fallbackModel (no concept of primary)', async () => {
+    const calls: Array<{ p: string; m: string }> = []
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      calls.push({ p: ctx.provider.id, m: ctx.modelId })
+      if (ctx.provider.id === 'a') {
+        const e: any = new Error('rate')
+        e.status = 429
+        throw e
+      }
+      return 'OK'
+    })
+    const a = makeProvider('a', 'k1', 'gpt-4o-mini')
+    const b = makeProvider('b', 'kb', 'claude-haiku')
+    const r = await ProviderFallbackService.execute([a, b], '__auto__:openai', fn, { mode: 'auto' })
+    expect(r.ok).toBe(true)
+    expect(calls).toEqual([
+      { p: 'a', m: 'gpt-4o-mini' }, // a uses its own fallbackModel even though chain[0]
+      { p: 'b', m: 'claude-haiku' }
+    ])
+  })
+
+  it('auto mode: falls back to provider.models[0].id when no fallbackModel', async () => {
+    const a = makeProvider('a', 'k1') // no fallbackModel
+    ;(a as any).models = [{ id: 'first-model', name: 'first-model', provider: 'a' }]
+    const fn = vi.fn().mockResolvedValue('OK')
+    const r = await ProviderFallbackService.execute([a], '__auto__:openai', fn, { mode: 'auto' })
+    expect(r.ok).toBe(true)
+    expect(fn.mock.calls[0][0].modelId).toBe('first-model')
+  })
+
+  it('auto mode: skips provider with no fallbackModel AND no models', async () => {
+    const a = makeProvider('a', 'k1') // no fallbackModel and models: []
+    const b = makeProvider('b', 'kb', 'claude-haiku')
+    const fn = vi.fn().mockResolvedValue('OK')
+    const r = await ProviderFallbackService.execute([a, b], '__auto__:openai', fn, { mode: 'auto' })
+    expect(r.ok).toBe(true)
+    expect(fn).toHaveBeenCalledTimes(1)
+    expect(fn.mock.calls[0][0].provider.id).toBe('b')
+  })
+
+  it('auto mode: modelFallbackChain still applies on each provider', async () => {
+    const a = makeProvider('a', 'k1', 'gpt-4o-mini', ['gpt-3.5'])
+    const fn = vi.fn().mockImplementation(async (ctx) => {
+      if (ctx.modelId === 'gpt-4o-mini') {
+        const e: any = new Error('rate')
+        e.status = 429
+        throw e
+      }
+      return 'OK'
+    })
+    const r = await ProviderFallbackService.execute([a], '__auto__:openai', fn, { mode: 'auto' })
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.finalModel).toBe('gpt-3.5')
+  })
+
+  it('auto mode: returns error when all providers have no usable model', async () => {
+    const a = makeProvider('a', 'k1') // no fallbackModel, no models
+    const b = makeProvider('b', 'kb') // same
+    const fn = vi.fn()
+    const r = await ProviderFallbackService.execute([a, b], '__auto__:openai', fn, { mode: 'auto' })
+    expect(r.ok).toBe(false)
+    expect(fn).not.toHaveBeenCalled()
+  })
+
   it('降級 model resets key cooldown scope (cooldown is per-(provider, model, key))', async () => {
     // gpt-4o + k1 限流後，降到 gpt-4o-mini 時 k1 應該還是可用的（cooldown 不跨 model）
     const calls: Array<{ m: string; k: string }> = []

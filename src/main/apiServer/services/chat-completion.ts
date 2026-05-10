@@ -4,7 +4,8 @@ import type { Provider } from '@types'
 
 import { loggerService } from '../../services/LoggerService'
 import type { ModelValidationError } from '../utils'
-import { getFallbackChain, validateModelId } from '../utils'
+import { getAutoChain, getFallbackChain, isAutoModel, validateModelId } from '../utils'
+import type { ExecuteMode } from './provider-fallback'
 import { ProviderFallbackService } from './provider-fallback'
 
 const logger = loggerService.withContext('ChatCompletionService')
@@ -171,6 +172,50 @@ export class ChatCompletionService {
     return (await client.chat.completions.create(providerRequest)) as OpenAI.Chat.Completions.ChatCompletion
   }
 
+  /**
+   * Resolve the fallback chain + sticky cache key + mode based on the requested model.
+   * Two paths:
+   *   - Normal: model is `provider:modelId` — chain[0] is the named provider.
+   *   - Auto: model is `auto` / `random` sentinel — chain is all enabled openai-type
+   *     providers by priority; every provider uses its own fallbackModel/models[0].
+   */
+  private async resolveOpenAIChain(request: ChatCompletionCreateParams): Promise<{
+    chain: Provider[]
+    stickyKey: string
+    mode: ExecuteMode
+    requestedProviderForLog: string
+  }> {
+    if (isAutoModel(request.model)) {
+      const chain = await getAutoChain('openai')
+      if (chain.length === 0) {
+        throw new ChatCompletionModelError({
+          type: 'provider_not_found',
+          message: 'No OpenAI-compatible providers configured for auto mode',
+          code: 'no_auto_providers'
+        })
+      }
+      return { chain, stickyKey: '__auto__:openai', mode: 'auto', requestedProviderForLog: 'auto' }
+    }
+
+    const modelValidation = await validateModelId(request.model)
+    if (!modelValidation.valid) {
+      throw new ChatCompletionModelError(modelValidation.error!)
+    }
+    const requestedProvider = modelValidation.provider!
+    const originalModelId = modelValidation.modelId!
+
+    if (requestedProvider.type !== 'openai') {
+      throw new ChatCompletionModelError({
+        type: 'unsupported_provider_type',
+        message: `Provider '${requestedProvider.id}' of type '${requestedProvider.type}' is not supported for OpenAI chat completions`,
+        code: 'unsupported_provider_type'
+      })
+    }
+
+    const chain = await getFallbackChain(requestedProvider.id)
+    return { chain, stickyKey: originalModelId, mode: 'normal', requestedProviderForLog: requestedProvider.id }
+  }
+
   async processCompletion(request: ChatCompletionCreateParams): Promise<{
     provider: Provider
     modelId: string
@@ -189,39 +234,28 @@ export class ChatCompletionService {
         throw new ChatCompletionValidationError(requestValidation.errors)
       }
 
-      // Resolve requested provider/model
-      const modelValidation = await validateModelId(request.model)
-      if (!modelValidation.valid) {
-        throw new ChatCompletionModelError(modelValidation.error!)
-      }
-      const requestedProvider = modelValidation.provider!
-      const originalModelId = modelValidation.modelId!
-
-      if (requestedProvider.type !== 'openai') {
-        throw new ChatCompletionModelError({
-          type: 'unsupported_provider_type',
-          message: `Provider '${requestedProvider.id}' of type '${requestedProvider.type}' is not supported for OpenAI chat completions`,
-          code: 'unsupported_provider_type'
-        })
-      }
-
-      // Build fallback chain (filtered to compatible providers)
-      const chain = await getFallbackChain(requestedProvider.id)
+      const { chain, stickyKey, mode, requestedProviderForLog } = await this.resolveOpenAIChain(request)
 
       logger.debug('Resolved fallback chain', {
-        primary: requestedProvider.id,
+        mode,
+        primary: requestedProviderForLog,
         chain: chain.map((p) => p.id)
       })
 
-      const fallbackResult = await ProviderFallbackService.execute(chain, originalModelId, async (ctx) => {
-        logger.debug('Sending request to provider', {
-          provider: ctx.provider.id,
-          model: ctx.modelId,
-          apiHost: ctx.provider.apiHost,
-          attempt: ctx.attemptIndex
-        })
-        return this.runCompletionWithProvider(ctx.provider, ctx.modelId, ctx.apiKey, request)
-      })
+      const fallbackResult = await ProviderFallbackService.execute(
+        chain,
+        stickyKey,
+        async (ctx) => {
+          logger.debug('Sending request to provider', {
+            provider: ctx.provider.id,
+            model: ctx.modelId,
+            apiHost: ctx.provider.apiHost,
+            attempt: ctx.attemptIndex
+          })
+          return this.runCompletionWithProvider(ctx.provider, ctx.modelId, ctx.apiKey, request)
+        },
+        { mode }
+      )
 
       if (!fallbackResult.ok) {
         logger.warn('All providers exhausted', {
@@ -231,7 +265,7 @@ export class ChatCompletionService {
         throw fallbackResult.lastError
       }
 
-      const finalProvider = chain.find((p) => p.id === fallbackResult.finalProviderId) ?? requestedProvider
+      const finalProvider = chain.find((p) => p.id === fallbackResult.finalProviderId) ?? chain[0]
       // Use finalModel from the fallback service so Layer 2 (model降級) is reflected.
       const finalModel = fallbackResult.finalModel
 
@@ -311,37 +345,28 @@ export class ChatCompletionService {
         throw new ChatCompletionValidationError(requestValidation.errors)
       }
 
-      const modelValidation = await validateModelId(request.model)
-      if (!modelValidation.valid) {
-        throw new ChatCompletionModelError(modelValidation.error!)
-      }
-      const requestedProvider = modelValidation.provider!
-      const originalModelId = modelValidation.modelId!
-
-      if (requestedProvider.type !== 'openai') {
-        throw new ChatCompletionModelError({
-          type: 'unsupported_provider_type',
-          message: `Provider '${requestedProvider.id}' of type '${requestedProvider.type}' is not supported for OpenAI chat completions`,
-          code: 'unsupported_provider_type'
-        })
-      }
-
-      const chain = await getFallbackChain(requestedProvider.id)
+      const { chain, stickyKey, mode, requestedProviderForLog } = await this.resolveOpenAIChain(request)
 
       logger.debug('Resolved fallback chain (streaming)', {
-        primary: requestedProvider.id,
+        mode,
+        primary: requestedProviderForLog,
         chain: chain.map((p) => p.id)
       })
 
-      const fallbackResult = await ProviderFallbackService.execute(chain, originalModelId, async (ctx) => {
-        logger.debug('Sending streaming request to provider', {
-          provider: ctx.provider.id,
-          model: ctx.modelId,
-          apiHost: ctx.provider.apiHost,
-          attempt: ctx.attemptIndex
-        })
-        return this.runStreamWithProvider(ctx.provider, ctx.modelId, ctx.apiKey, request)
-      })
+      const fallbackResult = await ProviderFallbackService.execute(
+        chain,
+        stickyKey,
+        async (ctx) => {
+          logger.debug('Sending streaming request to provider', {
+            provider: ctx.provider.id,
+            model: ctx.modelId,
+            apiHost: ctx.provider.apiHost,
+            attempt: ctx.attemptIndex
+          })
+          return this.runStreamWithProvider(ctx.provider, ctx.modelId, ctx.apiKey, request)
+        },
+        { mode }
+      )
 
       if (!fallbackResult.ok) {
         logger.warn('All providers exhausted (streaming)', {
@@ -351,7 +376,7 @@ export class ChatCompletionService {
         throw fallbackResult.lastError
       }
 
-      const finalProvider = chain.find((p) => p.id === fallbackResult.finalProviderId) ?? requestedProvider
+      const finalProvider = chain.find((p) => p.id === fallbackResult.finalProviderId) ?? chain[0]
       // Use finalModel from the fallback service so Layer 2 (model降級) is reflected.
       const finalModel = fallbackResult.finalModel
 
