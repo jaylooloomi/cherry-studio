@@ -754,6 +754,8 @@ const api = {
     start: (): Promise<StartApiServerStatusResult> => ipcRenderer.invoke(IpcChannel.ApiServer_Start),
     restart: (): Promise<RestartApiServerStatusResult> => ipcRenderer.invoke(IpcChannel.ApiServer_Restart),
     stop: (): Promise<StopApiServerStatusResult> => ipcRenderer.invoke(IpcChannel.ApiServer_Stop),
+    invalidateProvidersCache: (): Promise<{ success: boolean }> =>
+      ipcRenderer.invoke(IpcChannel.ApiServer_InvalidateProvidersCache),
     onReady: (callback: () => void): (() => void) => {
       const listener = () => {
         callback()

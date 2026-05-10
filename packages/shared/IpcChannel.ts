@@ -376,6 +376,9 @@ export enum IpcChannel {
   ApiServer_Ready = 'api-server:ready',
   // NOTE: This api is not be used.
   ApiServer_GetConfig = 'api-server:get-config',
+  // Invalidate cached provider list so subsequent /v1/* requests pick up Redux state changes
+  // (fallback priority/enabled/model chain) without waiting for the 10s TTL.
+  ApiServer_InvalidateProvidersCache = 'api-server:invalidate-providers-cache',
 
   // Anthropic OAuth
   Anthropic_StartOAuthFlow = 'anthropic:start-oauth-flow',

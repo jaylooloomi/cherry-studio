@@ -31,6 +31,15 @@ const FallbackSettings: FC = () => {
   // Snapshot the current ordered ids so move-up / move-down can swap them.
   const orderedIds = useMemo(() => providers.map((p) => p.id), [providers])
 
+  // Tell main process to drop its 10s provider-list cache so the next /v1/* request
+  // picks up the change immediately instead of using stale data. Best-effort — if
+  // the IPC isn't available (e.g. in test/jsdom env) we silently skip.
+  const invalidateApiServerCache = useCallback(() => {
+    window.api?.apiServer?.invalidateProvidersCache?.().catch(() => {
+      /* swallow — invalidation is an optimisation, not a correctness requirement */
+    })
+  }, [])
+
   const handleMove = useCallback(
     (id: string, direction: -1 | 1) => {
       const idx = orderedIds.indexOf(id)
@@ -40,29 +49,33 @@ const FallbackSettings: FC = () => {
       const next = [...orderedIds]
       ;[next[idx], next[target]] = [next[target], next[idx]]
       dispatch(reorderFallbackPriority(next))
+      invalidateApiServerCache()
     },
-    [orderedIds, dispatch]
+    [orderedIds, dispatch, invalidateApiServerCache]
   )
 
   const handleToggle = useCallback(
     (id: string, enabled: boolean) => {
       dispatch(updateProviderFallback({ id, fallbackEnabled: enabled }))
+      invalidateApiServerCache()
     },
-    [dispatch]
+    [dispatch, invalidateApiServerCache]
   )
 
   const handleModelChange = useCallback(
     (id: string, model: string | undefined) => {
       dispatch(updateProviderFallback({ id, fallbackModel: model }))
+      invalidateApiServerCache()
     },
-    [dispatch]
+    [dispatch, invalidateApiServerCache]
   )
 
   const handleChainChange = useCallback(
     (id: string, chain: string[]) => {
       dispatch(updateProviderModelFallbackChain({ id, modelFallbackChain: chain }))
+      invalidateApiServerCache()
     },
-    [dispatch]
+    [dispatch, invalidateApiServerCache]
   )
 
   if (providers.length === 0) {

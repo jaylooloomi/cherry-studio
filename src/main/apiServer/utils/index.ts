@@ -11,6 +11,17 @@ const logger = loggerService.withContext('ApiServerUtils')
 const PROVIDERS_CACHE_KEY = 'api-server:providers'
 const PROVIDERS_CACHE_TTL = 10 * 1000 // 10 seconds
 
+/**
+ * Drop the cached provider list. Call this when the renderer mutates the LLM Redux state
+ * (provider order, fallback enable/priority, fallbackModel, modelFallbackChain, key list, etc.)
+ * so the next API server request rebuilds the chain from fresh Redux state instead of waiting
+ * up to PROVIDERS_CACHE_TTL.
+ */
+export function invalidateProvidersCache(): void {
+  CacheService.remove(PROVIDERS_CACHE_KEY)
+  logger.debug('Providers cache invalidated')
+}
+
 export async function getAvailableProviders(): Promise<Provider[]> {
   try {
     // Try to get from cache first (faster)

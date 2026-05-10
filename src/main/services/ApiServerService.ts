@@ -10,6 +10,7 @@ import { ipcMain } from 'electron'
 
 import { apiServer } from '../apiServer'
 import { config } from '../apiServer/config'
+import { invalidateProvidersCache } from '../apiServer/utils'
 import { loggerService } from './LoggerService'
 const logger = loggerService.withContext('ApiServerService')
 
@@ -106,6 +107,13 @@ export class ApiServerService {
       } catch (error: any) {
         return null
       }
+    })
+
+    // Renderer dispatches this after mutating fallback-related Redux state so
+    // the next /v1/* request reads a fresh provider list (no 10s TTL wait).
+    ipcMain.handle(IpcChannel.ApiServer_InvalidateProvidersCache, () => {
+      invalidateProvidersCache()
+      return { success: true }
     })
   }
 }
