@@ -166,46 +166,6 @@ export async function listAllAvailableModels(providers?: Provider[]): Promise<Mo
   }
 }
 
-export async function getProviderByModel(model: string): Promise<Provider | undefined> {
-  try {
-    if (!model || typeof model !== 'string') {
-      logger.warn('Invalid model parameter', { model })
-      return undefined
-    }
-
-    // Validate model format first
-    if (!model.includes(':')) {
-      logger.warn('Invalid model format missing separator', { model })
-      return undefined
-    }
-
-    const providers = await getAvailableProviders()
-    const modelInfo = model.split(':')
-
-    if (modelInfo.length < 2 || modelInfo[0].length === 0 || modelInfo[1].length === 0) {
-      logger.warn('Invalid model format with empty parts', { model })
-      return undefined
-    }
-
-    const providerId = modelInfo[0]
-    const provider = providers.find((p: Provider) => p.id === providerId)
-
-    if (!provider) {
-      logger.warn('Provider not found for model', {
-        providerId,
-        available: providers.map((p) => p.id)
-      })
-      return undefined
-    }
-
-    logger.debug('Provider resolved for model', { providerId, model })
-    return provider
-  } catch (error: any) {
-    logger.error('Failed to get provider by model', { error, model })
-    return undefined
-  }
-}
-
 export function getRealProviderModel(modelStr: string): string {
   return modelStr.split(':').slice(1).join(':')
 }

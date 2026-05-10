@@ -5,7 +5,7 @@ import type { Request, Response } from 'express'
 import express from 'express'
 
 import { MessagesModelError, messagesService } from '../services/messages'
-import { getProviderById } from '../utils'
+import { getProviderById, isAutoModel } from '../utils'
 
 const logger = loggerService.withContext('ApiServerMessagesRoutes')
 
@@ -38,18 +38,25 @@ interface HandleMessageProcessingOptions {
   provider: Provider
   request: MessageCreateParams
   modelId?: string
-  /** When true, non-streaming requests walk the fallback chain. Streaming and provider-pinned
-   * routes always set this to false (single-provider behaviour). */
-  enableFallback?: boolean
 }
 
+/**
+ * Single-provider message processing helper. Used by:
+ *  - The provider-pinned route `/:provider/v1/messages` (no fallback by design — user
+ *    explicitly named their provider).
+ *  - The generic `/v1/messages` route's STREAMING path (Anthropic streaming + fallback
+ *    isn't implemented yet, so streaming must stay on a single provider).
+ *
+ * Non-streaming generic-route requests bypass this entirely and call
+ * `messagesService.processMessageWithFallback` directly so the fallback chain is
+ * resolved exactly once per request.
+ */
 async function handleMessageProcessing({
   req,
   res,
   provider,
   request,
-  modelId,
-  enableFallback = false
+  modelId
 }: HandleMessageProcessingOptions): Promise<void> {
   try {
     const validation = messagesService.validateRequest(request)
@@ -65,28 +72,6 @@ async function handleMessageProcessing({
     }
 
     const extraHeaders = messagesService.prepareHeaders(req.headers)
-
-    // Streaming always uses the single-provider path. The fallback service's first-chunk
-    // barrier is non-trivial to apply here because the Anthropic streaming API is its own
-    // abstraction (`messages.stream(...)`), not a plain AsyncIterable. Implementing
-    // streaming fallback for Anthropic would duplicate the OpenAI work — we leave it out
-    // of the initial cut and document this in PROGRESS.md.
-    if (enableFallback && !request.stream) {
-      const { chain, stickyKey, mode } = await messagesService.resolveAnthropicChain(request)
-      const fallbackResult = await messagesService.processMessageWithFallback({
-        chain,
-        stickyKey,
-        mode,
-        request,
-        extraHeaders
-      })
-      if (!fallbackResult.ok) {
-        throw fallbackResult.lastError
-      }
-      res.json(fallbackResult.value)
-      return
-    }
-
     const { client, anthropicRequest } = await messagesService.processMessage({
       provider,
       request,
@@ -101,6 +86,94 @@ async function handleMessageProcessing({
 
     const response = await client.messages.create(anthropicRequest)
     res.json(response)
+  } catch (error: any) {
+    logger.error('Message processing error', { error })
+    const { statusCode, errorResponse } = messagesService.transformError(error)
+    res.status(statusCode).json(errorResponse)
+  }
+}
+
+/**
+ * Handler for `POST /v1/messages` (the generic Anthropic endpoint).
+ *
+ * Resolves the Anthropic chain ONCE up front, then dispatches based on stream/mode:
+ *   - stream + auto       → 400 (unsupported combination)
+ *   - stream + normal     → handleMessageProcessing on chain[0] (single provider)
+ *   - non-stream (any)    → processMessageWithFallback with the resolved chain
+ *
+ * Exported so it can be unit-tested with mock req/res; mounted on the router below.
+ */
+export async function handleGenericMessages(req: Request, res: Response): Promise<void> {
+  const bodyValidation = await validateRequestBody(req)
+  if (!bodyValidation.valid) {
+    res.status(400).json(bodyValidation.error)
+    return
+  }
+
+  try {
+    const request: MessageCreateParams = req.body
+
+    if (isAutoModel(request.model) && request.stream) {
+      res.status(400).json({
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message: 'Auto/random model is not supported with stream=true on /v1/messages yet.'
+        }
+      })
+      return
+    }
+
+    let resolved: Awaited<ReturnType<typeof messagesService.resolveAnthropicChain>>
+    try {
+      resolved = await messagesService.resolveAnthropicChain(request)
+    } catch (err) {
+      if (err instanceof MessagesModelError) {
+        logger.warn('Anthropic chain resolution failed', { model: request.model, error: err.error })
+        res.status(400).json({
+          type: 'error',
+          error: { type: 'invalid_request_error', message: err.error.message }
+        })
+        return
+      }
+      throw err
+    }
+
+    // Streaming → single-provider path. Streaming fallback for Anthropic isn't built
+    // (the Anthropic SDK exposes a higher-level `messages.stream` rather than a plain
+    // AsyncIterable, so the OpenAI first-chunk barrier doesn't translate). Use chain[0].
+    if (request.stream) {
+      await handleMessageProcessing({
+        req,
+        res,
+        provider: resolved.chain[0],
+        request,
+        modelId: resolved.stickyKey
+      })
+      return
+    }
+
+    // Non-streaming → fallback (works for both auto and normal modes).
+    const validation = messagesService.validateRequest(request)
+    if (!validation.isValid) {
+      res.status(400).json({
+        type: 'error',
+        error: { type: 'invalid_request_error', message: validation.errors.join('; ') }
+      })
+      return
+    }
+    const extraHeaders = messagesService.prepareHeaders(req.headers)
+    const fallbackResult = await messagesService.processMessageWithFallback({
+      chain: resolved.chain,
+      stickyKey: resolved.stickyKey,
+      mode: resolved.mode,
+      request,
+      extraHeaders
+    })
+    if (!fallbackResult.ok) {
+      throw fallbackResult.lastError
+    }
+    res.json(fallbackResult.value)
   } catch (error: any) {
     logger.error('Message processing error', { error })
     const { statusCode, errorResponse } = messagesService.transformError(error)
@@ -231,89 +304,7 @@ async function handleMessageProcessing({
  *       500:
  *         description: Internal server error
  */
-router.post('/', async (req: Request, res: Response) => {
-  // Validate request body
-  const bodyValidation = await validateRequestBody(req)
-  if (!bodyValidation.valid) {
-    return res.status(400).json(bodyValidation.error)
-  }
-
-  try {
-    const request: MessageCreateParams = req.body
-
-    // Streaming + auto isn't supported yet (Anthropic streaming fallback hasn't been built).
-    // Surface as a 400 with a clear message rather than letting the request fail mid-stream.
-    if (isAutoModelRequest(request) && request.stream) {
-      return res.status(400).json({
-        type: 'error',
-        error: {
-          type: 'invalid_request_error',
-          message: 'Auto/random model is not supported with stream=true on /v1/messages yet.'
-        }
-      })
-    }
-
-    // Resolve chain (auto OR normal) up-front so both paths share validation.
-    let resolved: Awaited<ReturnType<typeof messagesService.resolveAnthropicChain>>
-    try {
-      resolved = await messagesService.resolveAnthropicChain(request)
-    } catch (err) {
-      if (err instanceof MessagesModelError) {
-        logger.warn('Anthropic chain resolution failed', { model: request.model, error: err.error })
-        return res.status(400).json({
-          type: 'error',
-          error: { type: 'invalid_request_error', message: err.error.message }
-        })
-      }
-      throw err
-    }
-
-    // Auto mode: bypass `handleMessageProcessing` (which expects a single provider) and
-    // call the fallback service directly. Streaming was rejected above.
-    if (resolved.mode === 'auto') {
-      const validation = messagesService.validateRequest(request)
-      if (!validation.isValid) {
-        return res.status(400).json({
-          type: 'error',
-          error: { type: 'invalid_request_error', message: validation.errors.join('; ') }
-        })
-      }
-      const extraHeaders = messagesService.prepareHeaders(req.headers)
-      const fallbackResult = await messagesService.processMessageWithFallback({
-        chain: resolved.chain,
-        stickyKey: resolved.stickyKey,
-        mode: resolved.mode,
-        request,
-        extraHeaders
-      })
-      if (!fallbackResult.ok) {
-        throw fallbackResult.lastError
-      }
-      return res.json(fallbackResult.value)
-    }
-
-    // Normal mode: chain[0] is the requested provider. Reuse `handleMessageProcessing`
-    // for the streaming + non-streaming branching it already encapsulates.
-    const provider = resolved.chain[0]
-    return handleMessageProcessing({
-      req,
-      res,
-      provider,
-      request,
-      modelId: resolved.stickyKey,
-      enableFallback: true
-    })
-  } catch (error: any) {
-    logger.error('Message processing error', { error })
-    const { statusCode, errorResponse } = messagesService.transformError(error)
-    return res.status(statusCode).json(errorResponse)
-  }
-})
-
-/** Tiny helper so the auto-streaming guard above doesn't import `isAutoModel` for one call. */
-function isAutoModelRequest(request: MessageCreateParams): boolean {
-  return typeof request.model === 'string' && (request.model === 'auto' || request.model === 'random')
-}
+router.post('/', handleGenericMessages)
 
 /**
  * @swagger
@@ -465,7 +456,8 @@ providerRouter.post('/', async (req: Request, res: Response) => {
 
     const request: MessageCreateParams = req.body
 
-    return handleMessageProcessing({ req, res, provider, request })
+    await handleMessageProcessing({ req, res, provider, request })
+    return
   } catch (error: any) {
     logger.error('Message processing error', { error })
     const { statusCode, errorResponse } = messagesService.transformError(error)

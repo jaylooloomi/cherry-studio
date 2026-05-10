@@ -101,11 +101,16 @@ vi.mock('../../utils', async () => {
 import { __resetKeyRotatorState } from '../key-rotator'
 import { ProviderFallbackService } from '../provider-fallback'
 
-const makeProvider = (id: string, apiKey: string, fallbackModel?: string): Provider =>
+const makeProvider = (
+  id: string,
+  apiKey: string,
+  fallbackModel?: string,
+  type: 'openai' | 'ollama' | 'new-api' = 'openai'
+): Provider =>
   ({
     id,
     name: id,
-    type: 'openai',
+    type,
     apiKey,
     apiHost: `https://${id}.test`,
     models: [{ id: 'gpt-4o', name: 'gpt-4o', provider: id }],
@@ -373,5 +378,79 @@ describe('chat-completion Layer 2 model降級 (non-streaming)', () => {
     // Provider 'a' should be hit only once (5xx → skip rest of provider)
     const aCalls = mocks.OpenAICtor.mock.calls.filter((c: any[]) => c[0].baseURL === 'https://a.test')
     expect(aCalls).toHaveLength(1)
+  })
+})
+
+describe('chat-completion cross-type fallback (OPENAI_COMPATIBLE_TYPES)', () => {
+  it('openai primary → ollama secondary in same compatibility family', async () => {
+    // Verifies the fix that brought ollama / new-api into the OpenAI fallback chain.
+    // If buildFallbackChainAgainst regressed to `type === requested.type`, ollama would
+    // be filtered out and this test would fail (only one ctor call, no fallback).
+    const a = makeProvider('a', 'k1', undefined, 'openai')
+    const b = makeProvider('b', 'kb', undefined, 'ollama')
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
+
+    mocks.create
+      .mockImplementationOnce(async () => {
+        throw new mocks.APIError(429, 'rate limit on openai a')
+      })
+      .mockResolvedValueOnce({ id: 'cmpl', model: 'gpt-4o' } as any)
+
+    const { chatCompletionService } = await import('../chat-completion')
+    const result = await chatCompletionService.processCompletion({
+      model: 'a:gpt-4o',
+      messages: [{ role: 'user', content: 'hi' }]
+    } as any)
+
+    expect(result.provider.id).toBe('b')
+    expect(result.provider.type).toBe('ollama') // proves cross-type
+    expect(mocks.OpenAICtor).toHaveBeenCalledTimes(2)
+    expect(mocks.OpenAICtor.mock.calls[1][0]).toMatchObject({ baseURL: 'https://b.test', apiKey: 'kb' })
+  })
+
+  it('ollama primary → openai secondary (reverse direction)', async () => {
+    const a = makeProvider('a', 'k1', undefined, 'ollama')
+    const b = makeProvider('b', 'kb', undefined, 'openai')
+    mocks.getAvailableProviders.mockResolvedValue([a, b])
+
+    mocks.create
+      .mockImplementationOnce(async () => {
+        throw new mocks.APIError(429, 'rate limit on ollama a')
+      })
+      .mockResolvedValueOnce({ id: 'cmpl', model: 'gpt-4o' } as any)
+
+    const { chatCompletionService } = await import('../chat-completion')
+    const result = await chatCompletionService.processCompletion({
+      model: 'a:gpt-4o',
+      messages: [{ role: 'user', content: 'hi' }]
+    } as any)
+
+    expect(result.provider.id).toBe('b')
+    expect(result.provider.type).toBe('openai')
+  })
+
+  it('auto mode includes all OPENAI_COMPATIBLE providers in chain', async () => {
+    const a = makeProvider('a', 'k1', 'gpt-4o-mini', 'openai')
+    const b = makeProvider('b', 'kb', 'llama3', 'ollama')
+    const c = makeProvider('c', 'kc', 'newapi-model', 'new-api')
+    mocks.getAvailableProviders.mockResolvedValue([a, b, c])
+
+    // a fails 429, b fails 429, c succeeds — proves all 3 types are walked.
+    let n = 0
+    mocks.create.mockImplementation(async () => {
+      n++
+      if (n < 3) throw new mocks.APIError(429, `rate limit ${n}`)
+      return { id: 'cmpl', model: 'newapi-model' } as any
+    })
+
+    const { chatCompletionService } = await import('../chat-completion')
+    const result = await chatCompletionService.processCompletion({
+      model: 'auto',
+      messages: [{ role: 'user', content: 'hi' }]
+    } as any)
+
+    expect(result.provider.id).toBe('c')
+    expect(result.modelId).toBe('newapi-model')
+    expect(mocks.OpenAICtor).toHaveBeenCalledTimes(3)
   })
 })
