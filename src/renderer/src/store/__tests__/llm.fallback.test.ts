@@ -8,7 +8,11 @@ import llmReducer, {
   updateProviderFallback,
   updateProviderModelFallbackChain
 } from '../llm'
-import { selectFallbackProviders, selectFallbackProvidersForProvider } from '../selectors/llm'
+import {
+  selectFallbackProviders,
+  selectFallbackProvidersForProvider,
+  selectFallbackUIProviders
+} from '../selectors/llm'
 
 const makeProvider = (overrides: Partial<Provider> = {}): Provider =>
   ({
@@ -91,8 +95,8 @@ describe('LLM slice — fallback fields', () => {
   })
 })
 
-describe('selectFallbackProviders', () => {
-  it('returns enabled providers sorted by fallbackPriority ascending; undefined uses array index', () => {
+describe('selectFallbackProviders (runtime)', () => {
+  it('returns enabled+fallbackEnabled providers sorted by fallbackPriority ascending; undefined uses array index', () => {
     const state: any = {
       llm: {
         providers: [
@@ -106,6 +110,25 @@ describe('selectFallbackProviders', () => {
     }
     const result = selectFallbackProviders(state)
     expect(result.map((p) => p.id)).toEqual(['b', 'a', 'c'])
+  })
+})
+
+describe('selectFallbackUIProviders (settings page list)', () => {
+  it('omits enabled === false but KEEPS fallbackEnabled === false (so user can toggle it back)', () => {
+    const state: any = {
+      llm: {
+        providers: [
+          makeProvider({ id: 'a', fallbackPriority: 2 }),
+          makeProvider({ id: 'b', fallbackPriority: 1 }),
+          makeProvider({ id: 'c' }),
+          makeProvider({ id: 'd', enabled: false }),
+          makeProvider({ id: 'e', fallbackEnabled: false })
+        ]
+      }
+    }
+    const result = selectFallbackUIProviders(state)
+    // 'd' (enabled:false) excluded; 'e' (fallbackEnabled:false) still listed.
+    expect(result.map((p) => p.id)).toEqual(['b', 'a', 'c', 'e'])
   })
 })
 

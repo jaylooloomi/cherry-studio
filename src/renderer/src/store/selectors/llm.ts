@@ -2,8 +2,28 @@ import type { RootState } from '@renderer/store'
 import type { Provider } from '@renderer/types'
 
 /**
- * Returns providers that participate in the fallback chain, sorted by `fallbackPriority` ascending.
- * Providers with `enabled === false` or `fallbackEnabled === false` are excluded.
+ * Returns providers eligible to be **listed** in the Fallback Settings UI, sorted by
+ * `fallbackPriority` ascending. Filters out only the disabled providers (`enabled === false`),
+ * so providers with `fallbackEnabled === false` still appear — the user must be able to see
+ * them in order to toggle the switch back on.
+ *
+ * Use this in the settings page. For runtime fallback chain construction, use
+ * `selectFallbackProviders` (renderer) or `getFallbackChain` (main) which additionally
+ * filter out `fallbackEnabled === false`.
+ */
+export const selectFallbackUIProviders = (state: RootState): Provider[] => {
+  const list: Provider[] = (state.llm as { providers?: Provider[] }).providers ?? []
+  return list
+    .map((p, idx) => ({ p, prio: p.fallbackPriority ?? idx }))
+    .filter(({ p }) => p.enabled !== false)
+    .sort((a, b) => a.prio - b.prio)
+    .map(({ p }) => p)
+}
+
+/**
+ * Returns providers that participate in the **runtime** fallback chain, sorted by
+ * `fallbackPriority` ascending. Providers with `enabled === false` or
+ * `fallbackEnabled === false` are excluded.
  * Providers without an explicit `fallbackPriority` use their array index as priority (kept stable
  * by recording the original index before filtering).
  */

@@ -1,7 +1,7 @@
 import { ProviderAvatar } from '@renderer/components/ProviderAvatar'
 import { useAppDispatch, useAppSelector } from '@renderer/store'
 import { reorderFallbackPriority, updateProviderFallback, updateProviderModelFallbackChain } from '@renderer/store/llm'
-import { selectFallbackProviders } from '@renderer/store/selectors/llm'
+import { selectFallbackUIProviders } from '@renderer/store/selectors/llm'
 import type { Provider } from '@renderer/types'
 import { Button, Card, Empty, Select, Switch, Tag } from 'antd'
 import { ChevronDown, ChevronUp, GripVertical, ListOrdered, Plus, X } from 'lucide-react'
@@ -27,7 +27,7 @@ import styled from 'styled-components'
 const FallbackSettings: FC = () => {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
-  const providers = useAppSelector(selectFallbackProviders)
+  const providers = useAppSelector(selectFallbackUIProviders)
   // Snapshot the current ordered ids so move-up / move-down can swap them.
   const orderedIds = useMemo(() => providers.map((p) => p.id), [providers])
 

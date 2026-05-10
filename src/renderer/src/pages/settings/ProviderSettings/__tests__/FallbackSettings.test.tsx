@@ -84,7 +84,9 @@ describe('FallbackSettings', () => {
     expect(rows[2].getAttribute('data-testid')).toBe('fallback-row-c')
   })
 
-  it('omits disabled providers', () => {
+  it('omits providers where enabled === false but KEEPS fallbackEnabled === false visible', () => {
+    // fallbackEnabled === false providers must remain visible so the user can toggle the
+    // switch back on; they are excluded from the runtime chain via a separate selector.
     renderWithStore([
       makeProvider({ id: 'a' }),
       makeProvider({ id: 'b', enabled: false }),
@@ -92,7 +94,7 @@ describe('FallbackSettings', () => {
     ])
     expect(screen.queryByTestId('fallback-row-a')).toBeTruthy()
     expect(screen.queryByTestId('fallback-row-b')).toBeNull()
-    expect(screen.queryByTestId('fallback-row-c')).toBeNull()
+    expect(screen.queryByTestId('fallback-row-c')).toBeTruthy()
   })
 
   it('toggling fallbackEnabled dispatches updateProviderFallback', () => {
