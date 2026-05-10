@@ -1,0 +1,19 @@
+diff --git a/dist/index.js b/dist/index.js
+index 0000000000000000000000000000000000000000..1111111111111111111111111111111111111111 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3,8 +3,13 @@ Object.defineProperty(exports, "__esModule", { value: true });
+ const node_events_1 = require("node:events");
+ const SUPPORTED_PLATFORMS = ['win32'];
+ let addon = null;
+ if (SUPPORTED_PLATFORMS.includes(process.platform)) {
+-    addon = require('../build/Release/PaymoWinShutdownHandler.node'); // eslint-disable-line import/no-dynamic-require
++    try {
++        addon = require('../build/Release/PaymoWinShutdownHandler.node'); // eslint-disable-line import/no-dynamic-require
++    } catch (_e) {
++        // Native binary not built (no VS C++ toolchain). Gracefully degrade — every method below already null-guards on `addon`.
++        addon = null;
++    }
+ }
+ class ElectronShutdownHandlerClass extends node_events_1.EventEmitter {
+     constructor() {

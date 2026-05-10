@@ -64,6 +64,9 @@ patchedDependencies:
   '@opeoginni/github-copilot-openai-compatible@1.0.0':
     hash: 4bea0e526136ed32d0be4849ec5cbb41bd5de7b7418dd6920598357438cfef25
     path: patches/@opeoginni__github-copilot-openai-compatible@1.0.0.patch
+  '@paymoapp/electron-shutdown-handler@1.1.2':
+    hash: 3d26dba914fae117e49a31e678afed3f4e338edf8764670195d274fc1c2c3b0a
+    path: patches/@paymoapp__electron-shutdown-handler@1.1.2.patch
   '@tiptap/extension-drag-handle@3.2.0':
     hash: 8432665d4553fb9ba8ff2a126a9181c3ccfee06ae57688aa14f65aa560e52fce
     path: patches/@tiptap-extension-drag-handle-npm-3.2.0-5a9ebff7c9.patch
@@ -116,7 +119,7 @@ importers:
         version: 1.0.2(patch_hash=aa1a73e445ee644774745b620589bb99d85bee6c95cc2a91fe9137e580da5bde)
       '@paymoapp/electron-shutdown-handler':
         specifier: 1.1.2
-        version: 1.1.2
+        version: 1.1.2(patch_hash=3d26dba914fae117e49a31e678afed3f4e338edf8764670195d274fc1c2c3b0a)
       cron-parser:
         specifier: ^5.0.8
         version: 5.5.0
@@ -16133,7 +16136,7 @@ snapshots:
   '@oxlint/binding-win32-x64-msvc@1.56.0':
     optional: true
 
-  '@paymoapp/electron-shutdown-handler@1.1.2':
+  '@paymoapp/electron-shutdown-handler@1.1.2(patch_hash=3d26dba914fae117e49a31e678afed3f4e338edf8764670195d274fc1c2c3b0a)':
     dependencies:
       node-addon-api: 5.1.0
       prebuild-install: 7.1.3

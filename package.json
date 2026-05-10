@@ -500,7 +500,8 @@
       "@ai-sdk/openai@3.0.53": "patches/@ai-sdk__openai@3.0.53.patch",
       "@ai-sdk/google@3.0.64": "patches/@ai-sdk__google@3.0.64.patch",
       "@ai-sdk/anthropic": "patches/@ai-sdk__anthropic.patch",
-      "@ai-sdk/deepseek@2.0.30": "patches/@ai-sdk__deepseek@2.0.30.patch"
+      "@ai-sdk/deepseek@2.0.30": "patches/@ai-sdk__deepseek@2.0.30.patch",
+      "@paymoapp/electron-shutdown-handler@1.1.2": "patches/@paymoapp__electron-shutdown-handler@1.1.2.patch"
     },
     "onlyBuiltDependencies": [
       "@j178/prek",
