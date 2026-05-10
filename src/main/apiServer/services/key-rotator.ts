@@ -4,9 +4,14 @@
  * Cycles through multiple comma-separated API keys configured on a single Provider.
  * On failure (rate limit / forbidden / auth / server error) the offending key is
  * placed on cool-down for a duration that depends on the failure category. Other
- * KeyRotator instances created for the same provider share cool-down state via
- * a process-global map, so a 429 on one request will steer subsequent requests
- * away from the offending key until its TTL expires.
+ * KeyRotator instances created for the same (provider, model) tuple share cool-down
+ * state via a process-global map, so a 429 on one request will steer subsequent
+ * requests away from the offending key until its TTL expires.
+ *
+ * Cool-down scope is `(providerId, modelId, key)`: a 429 on `gpt-4o`'s key1 does NOT
+ * also cool down `gpt-4o-mini`'s key1, because the rate limit is enforced per-model
+ * by upstream. This enables Layer 2 (same-provider model降級) to retry the same key
+ * on a different model without falsely treating it as exhausted.
  *
  * The state is process-local (not persisted). It is reset by `__resetKeyRotatorState`
  * which is intended for tests only.
@@ -31,17 +36,22 @@ interface CooldownState {
   reason: KeyCooldownReason
 }
 
-// process-global state: providerId -> Map<key, CooldownState>
+// process-global state: `${providerId}:${modelId}` -> Map<key, CooldownState>
 const cooldownMap: Map<string, Map<string, CooldownState>> = new Map()
+
+const scopeKey = (providerId: string, modelId: string): string => `${providerId}::${modelId}`
 
 export class KeyRotator {
   private readonly keys: string[]
   private cursor = 0
+  private readonly scope: string
 
   constructor(
     private readonly providerId: string,
+    private readonly modelId: string,
     apiKey: string | undefined
   ) {
+    this.scope = scopeKey(providerId, modelId)
     if (!apiKey || apiKey.trim() === '') {
       // No auth needed. We keep a single empty key so getCurrent returns '' (sentinel
       // meaning "no auth header"). This is distinct from "exhausted" (`null`).
@@ -81,13 +91,13 @@ export class KeyRotator {
 
   markFailed(key: string, reason: KeyCooldownReason): void {
     if (!key) return
-    const inner = cooldownMap.get(this.providerId) ?? new Map<string, CooldownState>()
+    const inner = cooldownMap.get(this.scope) ?? new Map<string, CooldownState>()
     inner.set(key, { expiresAt: Date.now() + COOLDOWN_MS[reason], reason })
-    cooldownMap.set(this.providerId, inner)
+    cooldownMap.set(this.scope, inner)
   }
 
   markSuccess(key: string): void {
-    cooldownMap.get(this.providerId)?.delete(key)
+    cooldownMap.get(this.scope)?.delete(key)
   }
 
   isExhausted(): boolean {
@@ -101,8 +111,16 @@ export class KeyRotator {
     return this.keys
   }
 
+  /**
+   * Returns the (providerId, modelId) tuple this rotator was constructed for.
+   * Useful for debugging / metrics.
+   */
+  getScope(): { providerId: string; modelId: string } {
+    return { providerId: this.providerId, modelId: this.modelId }
+  }
+
   private isCoolingDown(key: string): boolean {
-    const inner = cooldownMap.get(this.providerId)
+    const inner = cooldownMap.get(this.scope)
     if (!inner) return false
     const state = inner.get(key)
     if (!state) return false
