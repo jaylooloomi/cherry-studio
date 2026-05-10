@@ -294,6 +294,18 @@ const llmSlice = createSlice({
         const idx = order.indexOf(p.id)
         if (idx !== -1) p.fallbackPriority = idx
       })
+    },
+    updateProviderModelFallbackChain: (
+      state,
+      action: PayloadAction<{
+        id: string
+        modelFallbackChain: string[]
+      }>
+    ) => {
+      const { id, modelFallbackChain } = action.payload
+      const idx = state.providers.findIndex((p) => p.id === id)
+      if (idx === -1) return
+      state.providers[idx].modelFallbackChain = modelFallbackChain
     }
   }
 })
@@ -325,7 +337,8 @@ export const {
   clearCherryInTokens,
   updateModel,
   updateProviderFallback,
-  reorderFallbackPriority
+  reorderFallbackPriority,
+  updateProviderModelFallbackChain
 } = llmSlice.actions
 
 export default llmSlice.reducer

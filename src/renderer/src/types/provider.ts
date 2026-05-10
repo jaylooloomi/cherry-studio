@@ -144,6 +144,13 @@ export type Provider = {
   fallbackPriority?: number
   /** Model id (without provider prefix) used when this provider is selected as a fallback target. */
   fallbackModel?: string
+  /**
+   * Layer-2 model fallback chain — model ids (without provider prefix) tried
+   * within THIS provider after the requested/fallback model is exhausted by 429s.
+   * Triggered ONLY by 429 (rate limit). Other error categories (401/403, 5xx,
+   * other 4xx) skip this chain entirely.
+   */
+  modelFallbackChain?: string[]
 }
 
 export const SystemProviderIdSchema = z.enum([

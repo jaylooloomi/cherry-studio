@@ -2,7 +2,12 @@ import { configureStore } from '@reduxjs/toolkit'
 import type { Provider } from '@renderer/types'
 import { describe, expect, it } from 'vitest'
 
-import llmReducer, { addProvider, reorderFallbackPriority, updateProviderFallback } from '../llm'
+import llmReducer, {
+  addProvider,
+  reorderFallbackPriority,
+  updateProviderFallback,
+  updateProviderModelFallbackChain
+} from '../llm'
 import { selectFallbackProviders, selectFallbackProvidersForProvider } from '../selectors/llm'
 
 const makeProvider = (overrides: Partial<Provider> = {}): Provider =>
@@ -35,6 +40,41 @@ describe('LLM slice — fallback fields', () => {
     expect(p1?.fallbackEnabled).toBe(true)
     expect(p1?.fallbackPriority).toBe(5)
     expect(p1?.fallbackModel).toBe('gpt-4o')
+  })
+
+  it('updateProviderModelFallbackChain sets the chain', () => {
+    const store = configureStore({ reducer: { llm: llmReducer } })
+    store.dispatch(addProvider(makeProvider({ id: 'p1' })))
+    store.dispatch(
+      updateProviderModelFallbackChain({
+        id: 'p1',
+        modelFallbackChain: ['gpt-4o-mini', 'gpt-3.5-turbo']
+      })
+    )
+    const state = store.getState() as any
+    const p1 = state.llm.providers.find((x: Provider) => x.id === 'p1')
+    expect(p1?.modelFallbackChain).toEqual(['gpt-4o-mini', 'gpt-3.5-turbo'])
+  })
+
+  it('updateProviderModelFallbackChain on unknown id is no-op', () => {
+    const store = configureStore({ reducer: { llm: llmReducer } })
+    store.dispatch(updateProviderModelFallbackChain({ id: 'nope', modelFallbackChain: ['x'] }))
+    const state = store.getState() as any
+    expect(state.llm.providers.find((p: Provider) => p.id === 'nope')).toBeUndefined()
+  })
+
+  it('updateProviderModelFallbackChain replaces (not merges) the chain', () => {
+    const store = configureStore({ reducer: { llm: llmReducer } })
+    store.dispatch(addProvider(makeProvider({ id: 'p1', modelFallbackChain: ['old1', 'old2'] })))
+    store.dispatch(
+      updateProviderModelFallbackChain({
+        id: 'p1',
+        modelFallbackChain: ['new1']
+      })
+    )
+    const state = store.getState() as any
+    const p1 = state.llm.providers.find((x: Provider) => x.id === 'p1')
+    expect(p1?.modelFallbackChain).toEqual(['new1'])
   })
 
   it('reorderFallbackPriority sets priority based on order in payload list', () => {
